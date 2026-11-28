@@ -4,8 +4,10 @@
 
 <a id="xor-beta-20261123b1"></a>
 <a id="xor-beta-20261124b1"></a>
+<a id="xor-beta-20261128b1"></a>
+<a id="xor-beta-20261128b2"></a>
 
-## XOR-Beta 2026.11.28b1
+## XOR-Beta 2026.11.28b2
 
 Der separate Zweig `beta/xor-read-only` unterstützt das alternative Protokoll
 aus den Mitschnitten in Ticket #10. Die Auswahl bezeichnet bestätigte
@@ -13,10 +15,10 @@ aus den Mitschnitten in Ticket #10. Die Auswahl bezeichnet bestätigte
 
 - **CRC16 - Referenzanlage (TFT ETA0036E29A):** bisheriges Verhalten einschließlich
   konfigurierter Schreibfunktionen; Standard für bestehende Einträge.
-- **XOR - Variante aus Ticket #10 (HW/FW unbekannt, Beta nur lesend):** keine
-  Bus-Schreibzugriffe, tägliche Uhrzeitsynchronisation, Registerabfragen,
-  Lüfter-/Select-/Switch-Steuerung oder optionale Tinkerforge-Ausgabe.
-  Auch direkte Schreib-Serviceaufrufe werden zurückgewiesen.
+- **XOR - Variante aus Ticket #10 (HW/FW unbekannt, experimentelle Beta):**
+  standardmäßig nur lesend. Separate ausdrückliche Freigabe für experimentelles
+  Stufen-/Modusschreiben. Uhrzeit, Registerabfragen, Ein/Aus, Filter,
+  Anlagenparameter und Tinkerforge-Ausgabe bleiben auch mit Freigabe gesperrt.
 
 Angezeigt werden **Gewählte Lüfterstufe (experimentell)**,
 `sensor.novus300_xor_fan_stage`, Telegrammzähler, zuletzt geänderte Rohdatenseite
@@ -53,18 +55,57 @@ oder `unknown`, abhängig vom Modusfeld statt von der Stufennummer.
 Alle sechs manuellen Moduswechsel sind offline reproduziert; das automatische
 Ende der Stoßlüftung wurde noch nicht aufgezeichnet.
 
-**Schreiben bleibt gesperrt, ohne Freigabeschalter.** Der aufgezeichnete Wechsel
-enthält einen Handshake mit einem 16-Byte-Block, keinen isolierten Stufenbefehl.
-Busteilnehmerrollen, sichere Arbitrierung und Erhaltung der anderen Felder
-sind nicht geklärt. Einen alten Block über einen generischen TCP-Konverter
-abzuspielen wäre auch nach Prüfung der Anzeige keine verifizierte Schreibfunktion.
+### Experimentelles Schreiben: standardmäßig AUS, auf eigene Gefahr
+
+Bei bereits gewähltem XOR-Profil unter **Konfigurieren > Allgemein und
+Anlageneinstellungen** den Schalter **Experimentelles XOR-Schreiben aktivieren -
+auf eigene Gefahr** einschalten. Speichern lädt die Integration neu und ergänzt
+`select.novus300_xor_stage` (1-7) und `select.novus300_xor_mode` (vier Modi oben).
+Aktivieren allein sendet nichts. Die Freigabe überlebt HA-Neustarts:
+**nach dem Test wieder ausschalten**. Profilwechsel setzen sie auf AUS.
+Bei CRC16 hat sie keine Wirkung.
+
+**Noch kein erfolgreicher Hardware-Schreibtest.** Implementiert sind der
+beobachtete Request `01020292107d`, Grant `0202032010cd` und Blocktransfer
+`01:20`, keine verifizierte Bus-Arbitrierung. Die experimentelle Übertragung
+teilt die beobachtete Kennung des Panels; Konverterpuffer, Panelverkehr und
+TX-Echos können Kollisionen, falsche Einstellungen, Timeouts oder
+Lüftungsunterbrechungen verursachen. Offline-Tests bestätigen weder sicheres
+Timing noch Panelsynchronisation. Nur beaufsichtigt mit erreichbarem Bedienteil
+und für die Anlage erlaubten Betriebsarten testen. Keine Schreib-Automationen
+und keine wiederholten Versuche nach Fehlern.
+
+Erforderlich ist ein prüfsummengültiger **04:00-Block aus dieser Verbindung,
+höchstens 120 Sekunden alt**. Nach Neustart oder Ablauf zuerst das Panel normal
+bedienen, damit ein neuer Block ankommt. Keine Ersatzwerte, alten gespeicherten
+Blöcke oder Dumpabfragen. Der Writer kopiert alle 16 Bytes und ändert nur
+Stufe/Modus samt XOR-Prüfsumme. Ein Request, auf Grant warten, einen Block senden,
+passende Controller-Rückmeldung abwarten. Unbekannte Werte, konkurrierende
+Panelbefehle, Blockänderungen vor dem Grant, Verbindungsabbruch und Timeout
+brechen ohne Wiederholung ab. Bereits gepufferte Frames und Anforderungsechos
+gelten nicht als Bestätigung. Ein Fehler beweist **nicht**, dass die Anlage
+unverändert blieb; vor dem Weitermachen am Panel prüfen.
+
+Stufenwechsel behalten die normale Luftart bei. Boost setzt Stufe 7; beim
+Verlassen wird die letzte in dieser Verbindung beobachtete Nicht-Boost-Stufe
+verwendet. Ist sie unbekannt, Boost am Panel beenden. Stufenwahl während Boost
+ist gesperrt. Kein zusätzlicher HA-Ablauftimer; der Controllertimer bleibt
+unbestätigt.
+
+Optionaler erster Test: passive Aufzeichnung starten, **einen normalen
+Stufenwechsel** aus HA auslösen und Uhrzeit, Wunschstufe, LEDs, Ergebnis/Fehler
+und Auffälligkeiten notieren. Normalbetrieb am Panel prüfen/wiederherstellen.
+Aufnahme beenden lassen, Diagnose **vor Deaktivieren/Neuladen** herunterladen,
+dann Schreibfreigabe ausschalten. `protocol.write_trial` enthält zuletzt
+gesendete Frames und Ergebnis; `raw_bus_log` / `passive_recording` bleiben reine
+Empfangsdaten. Keine Einlüftertests oder Resets nötig.
 
 ### Installieren und Profil wählen
 
 1. Home Assistant und bestehende Integrationsdateien sichern.
 2. **HACS > Paul Novus 300 RS-485 Bus > Dreipunktmenü > Erneut herunterladen**:
    unter **Andere Version benötigt? / Need a different version?** die Version
-   gegebenenfalls Betaversionen einblenden und **2026.11.28b1** wählen.
+   gegebenenfalls Betaversionen einblenden und **2026.11.28b2** wählen.
    Das ist die XOR-Beta, nicht CRC16/TFT-Beta 2026.11.26b1.
    Falls nicht angeboten, die manuelle Variante nutzen.
 3. **Home Assistant**, nicht die Lüftung, neu starten. Unter **Einstellungen >
@@ -78,7 +119,7 @@ abzuspielen wäre auch nach Prüfung der Anzeige keine verifizierte Schreibfunkt
    beibehalten. Dynamische Adressen gelten nur für CRC16. Auf einer XOR-Anlage
    nicht CRC16 wählen, um Steuerungen freizuschalten.
 
-**Manuell:** [Beta-Quellcode-ZIP](https://github.com/BenPru/novus300_Rs485/archive/refs/tags/2026.11.28b1.zip)
+**Manuell:** [Beta-Quellcode-ZIP](https://github.com/BenPru/novus300_Rs485/archive/refs/tags/2026.11.28b2.zip)
 herunterladen. Bisherigen Ordner `/config/custom_components/novus300bus` an einen
 Sicherungsort **außerhalb** von `custom_components` verschieben. Nur
 `custom_components/novus300bus` aus dem ZIP nach `/config/custom_components/`

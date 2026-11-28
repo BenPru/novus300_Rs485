@@ -3,7 +3,7 @@
     "hardware_profile": {
       "options": {
         "crc16": "CRC16 - reference installation (TFT ETA0036E29A)",
-        "xor": "XOR - issue #10 variant (HW/FW unknown, read-only beta)"
+        "xor": "XOR - issue #10 variant (HW/FW unknown, experimental beta)"
       }
     }
   },
@@ -18,7 +18,7 @@
           "dynamic_bus_addresses": "Accept dynamic bus addresses (experimental)"
         },
         "data_description": {
-          "hardware_profile": "Select by the confirmed protocol, not an assumed firmware generation. XOR disables all device writes, including time sync and optional 0-10 V control. Dynamic bus addresses applies only to CRC16.",
+          "hardware_profile": "Select by the confirmed protocol, not an assumed firmware generation. XOR is read-only by default; a separate experimental stage/mode write opt-in is in Configure > General. Time sync and 0-10 V stay blocked. Dynamic bus addresses applies only to CRC16.",
           "dynamic_bus_addresses": "Also accepts CRC-valid receive frames whose first header byte differs from 00/01. The second header byte is already unrestricted. Does not change write destinations or bus timing, or assign addresses to devices."
         }
       },
@@ -40,7 +40,7 @@
           "dynamic_bus_addresses": "Accept dynamic bus addresses (experimental)"
         },
         "data_description": {
-          "hardware_profile": "Select by the confirmed protocol, not an assumed firmware generation. XOR disables all device writes, including time sync and optional 0-10 V control. Dynamic bus addresses applies only to CRC16.",
+          "hardware_profile": "Select by the confirmed protocol, not an assumed firmware generation. XOR is read-only by default; a separate experimental stage/mode write opt-in is in Configure > General. Time sync and 0-10 V stay blocked. Dynamic bus addresses applies only to CRC16.",
           "dynamic_bus_addresses": "Also accepts CRC-valid receive frames whose first header byte differs from 00/01. The second header byte is already unrestricted. Does not change write destinations or bus timing, or assign addresses to devices."
         }
       },
@@ -57,7 +57,7 @@
       }
     },
     "abort": {
-      "read_only": "The XOR profile is read-only. Optional 0-10 V fan control is disabled.",
+      "read_only": "This function is unavailable for XOR, including with experimental stage/mode writes enabled.",
       "reconfigure_successful": "Saved, the integration is reloading."
     }
   },
@@ -76,6 +76,7 @@
         "title": "General and unit settings",
         "data": {
           "hardware_profile": "Hardware / firmware profile",
+          "xor_allow_writes": "Enable experimental XOR writes - at my own risk",
           "daily_time_sync": "Synchronize time daily",
           "boost_duration_minutes": "Boost duration",
           "away_duration_minutes": "Away: ventilation time (min/h)",
@@ -83,7 +84,10 @@
           "filter_interval_days": "Filter interval",
           "automatic": "Automatic mode"
         },
-        "description": "{source}\n\nChanging the hardware/firmware profile saves only that selection and reloads the integration; other edits in this submission are ignored. XOR is read-only; switch back to CRC16 only on a confirmed CRC16 installation.",
+        "data_description": {
+          "xor_allow_writes": "OFF by default. Unverified hardware writes: possible bus collisions, incorrect settings or ventilation interruption. Only fan stages 1-7 and operating modes including boost. Enabling sends no command. Do not automate; test with the physical panel accessible. Disable again after testing."
+        },
+        "description": "{source}\n\nChanging the hardware/firmware profile resets the XOR write opt-in to OFF and reloads the integration; other edits in this submission are ignored. Switch to CRC16 only on a confirmed CRC16 installation.",
         "sections": {
           "fan_level_1": {
             "name": "Ventilation level 1",
@@ -209,6 +213,18 @@
   },
   "entity": {
     "select": {
+      "xor_stage_control": {
+        "name": "XOR fan stage (experimental write)"
+      },
+      "xor_mode_control": {
+        "name": "XOR operating mode (experimental write)",
+        "state": {
+          "supply_extract": "Supply and extract",
+          "extract_only": "Extract only",
+          "supply_only": "Supply only",
+          "boost": "Boost ventilation"
+        }
+      },
       "ventilation_mode": {
         "state": {
           "automatic": "Automatic",

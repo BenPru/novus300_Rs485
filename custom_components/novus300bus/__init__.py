@@ -26,7 +26,7 @@ SUB_DEVICES = (
 def _register_sub_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Create the connected components as sub-devices of the unit."""
     registry = dr.async_get(hass)
-    if entry.runtime_data.read_only:
+    if entry.runtime_data.is_xor:
         for _, slug, _, _ in SUB_DEVICES:
             device = registry.async_get_device(identifiers={(DOMAIN, f"novus300_{slug}")})
             if device is not None and entry.entry_id in device.config_entries:
@@ -70,7 +70,13 @@ PLATFORMS = (
 )
 
 def _platforms(coordinator: NovusCoordinator) -> tuple[Platform, ...]:
-    return (Platform.SENSOR, Platform.BUTTON) if coordinator.read_only else PLATFORMS
+    if coordinator.is_xor:
+        return (
+            (Platform.SENSOR, Platform.BUTTON, Platform.SELECT)
+            if coordinator.xor_writes_enabled
+            else (Platform.SENSOR, Platform.BUTTON)
+        )
+    return PLATFORMS
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:

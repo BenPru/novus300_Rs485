@@ -2,6 +2,22 @@
 
 Date-based versioning: `YEAR.MONTH.DAY`. Deutsch: [CHANGELOG.de.md](CHANGELOG.de.md)
 
+## 2026.11.28b2 (XOR experimental write beta)
+
+### Highlights
+- **Default-OFF write opt-in:** Configure > General > Enable experimental XOR writes - at my own risk.
+- **Stage and mode controls:** separate XOR selects for stages 1-7, supply/extract, extract only, supply only and boost.
+- **Not hardware-verified:** bus arbitration, converter timing, panel synchronization and boost expiry remain unconfirmed; only supervised testing with the physical panel accessible.
+
+### Notes
+- Enabling sends no command. The option persists until disabled; changing profiles resets it to OFF.
+- Uses the captured request/grant handshake and a fresh received 16-byte block, preserving all bytes except stage/mode. Requires subsequent matching controller feedback, with no automatic retry or optimistic state.
+- Rejects missing/stale/unknown blocks, competing commands, changes before the grant and disconnects. Timeout/error does not establish that the device stayed unchanged.
+- Boost requests stage 7; leaving boost requires a previously observed non-boost stage. No additional HA timer is installed.
+- Power, filter, plant settings, time sync, dumps and 0-10 V stay blocked for XOR. CRC16 and production installations are unchanged.
+- **98 offline tests pass**; all twelve issue #10 recordings preserve readback at four chunk sizes (64 checks). No live write was attempted.
+- [Installation, risks and optional single-stage test](docs/DIAGNOSTICS.md#xor-beta-20261128b2).
+
 ## 2026.11.28b1 (XOR read-only beta)
 
 ### Highlights

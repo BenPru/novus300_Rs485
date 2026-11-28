@@ -20,7 +20,7 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     """Set up Novus buttons."""
     config = {**entry.data, **entry.options}
     buttons = [NovusPassiveRecordingButton(entry.runtime_data)]
-    if not entry.runtime_data.read_only:
+    if not entry.runtime_data.is_xor:
         buttons.extend([
             NovusBoostButton(hass, entry.runtime_data, config),
             NovusFilterResetButton(entry.runtime_data),

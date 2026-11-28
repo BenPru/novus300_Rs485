@@ -4,6 +4,7 @@ import asyncio
 from collections import deque
 import json
 import threading
+from time import monotonic
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -24,8 +25,12 @@ from custom_components.novus300bus.diagnostics import async_get_config_entry_dia
 from custom_components.novus300bus.fan import NovusBusFanEntity, NovusFanEntity
 from custom_components.novus300bus.protocol import NovusFrameParser, build_setting_frame
 from custom_components.novus300bus.sensor import NovusSensor, XOR_SENSORS
+from custom_components.novus300bus.select import (
+    NovusXorControlSelect, async_setup_entry as setup_selects,
+)
 from custom_components.novus300bus.switch import NovusSummerVentilationSwitch
 from custom_components.novus300bus.xor_protocol import NovusXorParser
+from custom_components.novus300bus.xor_writer import NovusXorWriter, WRITE_GRANT, WRITE_REQUEST
 
 
 def coordinator(values=None):
@@ -39,6 +44,7 @@ def coordinator(values=None):
     instance._stop_event = threading.Event()
     instance._serial_lock = threading.Lock()
     instance._serial = None
+    instance._xor_writer = NovusXorWriter(instance._send_xor_frame)
     instance._async_send = AsyncMock()
     instance.last_update_success = True
     instance.async_set_updated_data = Mock(
@@ -496,7 +502,10 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
                     "filter_interval_days": 180,
                     "fan_level_1_percentage": 20,
                 })
-                flow._save.assert_called_once_with({"hardware_profile": selected})
+                expected = {"hardware_profile": selected}
+                if previous != selected:
+                    expected["xor_allow_writes"] = False
+                flow._save.assert_called_once_with(expected)
                 co.async_write_settings.assert_not_awaited()
                 co._async_send.assert_not_awaited()
                 co.clear_temporary_settings.assert_not_called()
@@ -508,7 +517,10 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
         flow.async_abort = Mock(side_effect=lambda **kwargs: kwargs)
         self.assertEqual((await flow.async_step_init())["menu_options"], ["general"])
         form = await flow.async_step_general()
-        self.assertEqual([field.schema for field in form["data_schema"].schema], ["hardware_profile"])
+        self.assertEqual(
+            [field.schema for field in form["data_schema"].schema],
+            ["hardware_profile", "xor_allow_writes"],
+        )
         for method in (
             flow.async_step_plant, flow.async_step_bypass, flow.async_step_missing_restart,
             flow.async_step_plant_form, flow.async_step_bypass_form,
@@ -517,6 +529,20 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(method=method.__name__):
                 self.assertEqual((await method({}))["reason"], "read_only")
         co._async_send.assert_not_awaited()
+
+    async def test_xor_opt_in_only_saves_explicit_boolean_without_writing(self):
+        for enabled in (False, True):
+            flow, co = self.flow()
+            flow._config_entry.options["hardware_profile"] = "xor"
+            await flow.async_step_general({
+                "hardware_profile": "xor", "xor_allow_writes": enabled,
+                "fan_level_1_percentage": 99,
+            })
+            flow._save.assert_called_once_with({
+                "hardware_profile": "xor", "xor_allow_writes": enabled,
+            })
+            co.async_write_settings.assert_not_awaited()
+            co._async_send.assert_not_awaited()
 
     async def test_unknown_imbalance_has_no_default_and_is_not_written(self):
         flow, co = self.flow()
@@ -752,6 +778,121 @@ class OptionsTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ReadOnlyProfileTest(unittest.IsolatedAsyncioTestCase):
+    async def test_xor_coordinator_waits_for_real_feedback_and_reports_partial_writes(self):
+        co = coordinator()
+        co._config.update({"hardware_profile": "xor", "xor_allow_writes": True})
+        loop = asyncio.get_running_loop()
+        co.hass = SimpleNamespace(
+            async_add_executor_job=lambda func, *args: loop.run_in_executor(None, func, *args)
+        )
+        co._serial = Mock(port="socket://test:502")
+        co._parser = NovusXorParser()
+        normal = bytes.fromhex("04110400030155007f0000030072090001010100be")
+        feedback = bytes.fromhex("04110400030155007f0000030072090002010100bd")
+
+        def receive(data):
+            received_at = monotonic()
+            co._parser.feed(data, lambda frame: co._xor_writer.receive(frame, received_at))
+
+        def send(frame):
+            loop.call_soon_threadsafe(receive, WRITE_GRANT if frame == WRITE_REQUEST else feedback)
+            return len(frame)
+
+        co._serial.write.side_effect = send
+        receive(normal)
+        await co.async_set_xor_control(stage=2)
+        self.assertEqual(co._serial.write.call_count, 2)
+        self.assertEqual(co._values, {})  # No optimistic local success.
+        self.assertIsNone(co._xor_writer.diagnostics()["pending"])
+        co._serial.write.side_effect = lambda _: 0
+        with self.assertRaisesRegex(HomeAssistantError, "Incomplete XOR write"):
+            await co.async_set_xor_control(stage=3)
+        co._async_send.assert_not_awaited()
+
+    async def test_cancelling_xor_begin_cannot_leave_a_delayed_pending_command(self):
+        co = coordinator()
+        co._config.update({"hardware_profile": "xor", "xor_allow_writes": True})
+        loop = asyncio.get_running_loop()
+        co.hass = SimpleNamespace(
+            async_add_executor_job=lambda func, *args: loop.run_in_executor(None, func, *args)
+        )
+        entered, release = threading.Event(), threading.Event()
+
+        def send(_):
+            entered.set()
+            if not release.wait(2):
+                raise OSError("test release timed out")
+
+        co._xor_writer = NovusXorWriter(send)
+        co._xor_writer.receive(
+            bytes.fromhex("04110400030155007f0000030072090001010100be"), monotonic()
+        )
+        task = asyncio.create_task(co.async_set_xor_control(stage=2))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            task.cancel()
+        finally:
+            release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await task
+        self.assertIsNone(co._xor_writer.diagnostics()["pending"])
+
+    async def test_xor_opt_in_keeps_crc_commands_blocked_and_exposes_only_xor_selects(self):
+        with TemporaryDirectory(prefix="novus-xor-test-") as directory:
+            hass = HomeAssistant(directory)
+            with patch("homeassistant.helpers.frame.report_usage"):
+                co = NovusCoordinator(hass, {
+                    "hardware_profile": "xor", "xor_allow_writes": True,
+                    "serial_port": "socket://test:502", "daily_time_sync": True,
+                }, "test")
+            co._async_restore_counters = AsyncMock()
+            with patch("custom_components.novus300bus.coordinator.threading.Thread"):
+                with patch("custom_components.novus300bus.coordinator.async_track_time_change") as schedule:
+                    await co.async_start()
+            co._async_restore_counters.assert_not_awaited()
+            schedule.assert_not_called()
+            self.assertFalse(co.read_only)
+            self.assertTrue(co.is_xor)
+            self.assertIsInstance(co._parser, NovusXorParser)
+            self.assertEqual(co._values, {})
+            self.assertIsNone(co.device_info["sw_version"])
+            self.assertEqual(set(_platforms(co)), {"sensor", "button", "select"})
+            with self.assertRaisesRegex(HomeAssistantError, "CRC16"):
+                await co.async_set_ventilation_mode("boost")
+            added = Mock()
+            entry = SimpleNamespace(data={}, options={}, runtime_data=co)
+            await setup_selects(hass, entry, added)
+            self.assertTrue(all(isinstance(e, NovusXorControlSelect)
+                                for e in added.call_args.args[0]))
+            added.reset_mock()
+            await setup_buttons(hass, entry, added)
+            self.assertEqual(
+                [e.translation_key for e in added.call_args.args[0]], ["passive_recording"]
+            )
+
+    async def test_xor_selects_use_only_explicit_xor_path_and_no_optimistic_state(self):
+        co = coordinator({"xor_fan_stage": 1, "xor_operating_mode": "supply_extract"})
+        co._config.update({"hardware_profile": "xor", "xor_allow_writes": True})
+        co.async_set_xor_control = AsyncMock()
+        stage, mode = NovusXorControlSelect(co, "stage"), NovusXorControlSelect(co, "mode")
+        await stage.async_select_option("2")
+        co.async_set_xor_control.assert_awaited_once_with(stage=2)
+        co.async_set_xor_control.reset_mock()
+        await mode.async_select_option("boost")
+        co.async_set_xor_control.assert_awaited_once_with(mode="boost")
+        self.assertEqual(stage.current_option, "1")
+        self.assertEqual(mode.current_option, "supply_extract")
+        with self.assertRaises(HomeAssistantError):
+            await stage.async_select_option("0")
+        co._config["xor_allow_writes"] = False
+        self.assertFalse(stage.available)
+        with self.assertRaisesRegex(HomeAssistantError, "disabled"):
+            await NovusCoordinator.async_set_xor_control(co, stage=2)
+        co._config["hardware_profile"] = "crc16"
+        co._config["xor_allow_writes"] = True
+        with self.assertRaisesRegex(HomeAssistantError, "disabled"):
+            co._send_xor_frame(b"blocked")
+
     async def test_real_reader_records_and_exports_existing_connection_without_writes(self):
         co = coordinator()
         co._config.update({
@@ -796,7 +937,7 @@ class ReadOnlyProfileTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_every_bus_write_path_fails_before_transmission_or_mutation(self):
         co = coordinator({"param_1b": 0x7B, "fan_level_1_percentage": 20, "orig_fan_level_1_percentage": 17})
-        co._config["hardware_profile"] = "xor"
+        co._config.update({"hardware_profile": "xor", "xor_allow_writes": True})
         co._serial = Mock(port="socket://test:502")
         co.hass = SimpleNamespace(async_add_executor_job=AsyncMock())
         before = dict(co._values)

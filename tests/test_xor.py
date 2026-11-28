@@ -5,9 +5,12 @@ from operator import xor
 import unittest
 from unittest.mock import patch
 
+from homeassistant.exceptions import HomeAssistantError
+
 from custom_components.novus300bus.capture import PassiveRecording
 from custom_components.novus300bus.protocol import NovusFrameParser
 from custom_components.novus300bus.xor_protocol import NovusXorParser
+from custom_components.novus300bus.xor_writer import NovusXorWriter, WRITE_GRANT, WRITE_REQUEST
 
 HEARTBEAT = bytes.fromhex("020001fd")
 PAGE = bytes.fromhex("0411041011325009000f0011000f0f5a02640100a6")
@@ -158,6 +161,165 @@ class XorProtocolTest(unittest.TestCase):
             self.assertEqual(len(parser.feed(HEARTBEAT * 100)), 1)
         with patch("custom_components.novus300bus.xor_protocol.monotonic", return_value=1):
             self.assertEqual(parser.feed(HEARTBEAT), [{"xor_frames_received": 101}])
+
+
+class XorWriteTest(unittest.TestCase):
+    def setUp(self):
+        self.sent = []
+        self.now = 10.0
+        self.clock = patch(
+            "custom_components.novus300bus.xor_writer.monotonic",
+            side_effect=lambda: self.now,
+        )
+        self.clock.start()
+        self.addCleanup(self.clock.stop)
+        self.writer = NovusXorWriter(self.sent.append)
+        self.parser = NovusXorParser()
+        self.normal = bytes.fromhex("04110400030155007f0000030072090001010100be")
+        self.receive(self.normal)
+
+    def receive(self, data, size=1, received_at=None):
+        self.now += 0.1
+        timestamp = self.now if received_at is None else received_at
+        for i in range(0, len(data), size):
+            self.parser.feed(
+                data[i:i + size], lambda f: self.writer.receive(f, timestamp)
+            )
+
+    def feedback(self, stage, mode):
+        block = bytearray(self.normal[3:-1])
+        block[13], block[14] = stage, mode
+        return frame(4, 4, block)
+
+    def test_fragmented_handshake_preserves_opaque_bytes_and_requires_feedback(self):
+        command = self.writer.begin(stage=2)
+        self.assertEqual(self.sent, [WRITE_REQUEST])
+        bad = WRITE_GRANT[:-1] + bytes((WRITE_GRANT[-1] ^ 1,))
+        self.receive(bad)
+        self.assertEqual(len(self.sent), 1)
+        self.receive(WRITE_GRANT)
+        expected = bytes.fromhex("01110420030155007f000003007209000201010098")
+        self.assertEqual(self.sent[-1], expected)
+        self.assertFalse(command.done.is_set())
+        self.receive(expected)  # A request echo is not controller feedback.
+        self.assertTrue(command.done.is_set())
+        self.assertIn("echo", command.error)
+        command = self.writer.begin(stage=2)
+        self.receive(WRITE_GRANT)
+        self.receive(self.feedback(2, 1))
+        self.assertTrue(command.done.is_set())
+        self.assertIsNone(command.error)
+        self.assertEqual(len(self.sent), 4)
+
+    def test_all_stages_modes_and_boost_restore_only_change_control_bytes(self):
+        for stage in range(1, 8):
+            command = self.writer.begin(stage=stage)
+            self.receive(WRITE_GRANT)
+            block = self.sent[-1][4:-1]
+            self.assertEqual(block[:12], self.normal[4:16])
+            self.assertEqual(block[14:], self.normal[18:-1])
+            self.assertEqual(block[12:14], bytes((stage, 1)))
+            self.receive(self.feedback(stage, 1))
+            self.assertIsNone(command.error)
+        self.receive(self.feedback(2, 1))
+        for mode, raw, stage in (
+            ("extract_only", 2, 2), ("supply_only", 3, 2),
+            ("boost", 4, 7), ("supply_extract", 1, 2),
+        ):
+            command = self.writer.begin(mode=mode)
+            self.receive(WRITE_GRANT)
+            self.assertEqual(self.sent[-1][16:18], bytes((stage, raw)))
+            self.receive(self.feedback(stage, raw))
+            self.assertIsNone(command.error)
+
+    def test_stale_unknown_or_disconnected_blocks_and_unknown_boost_restore(self):
+        for stage, mode in ((0, 1), (1, 255)):
+            self.receive(self.feedback(stage, mode))
+            with self.assertRaisesRegex(HomeAssistantError, "Unknown"):
+                self.writer.begin(stage=2)
+        self.receive(self.normal)
+        self.now += 121
+        with self.assertRaisesRegex(HomeAssistantError, "fresh"):
+            self.writer.begin(stage=2)
+        self.writer.reset()
+        with self.assertRaisesRegex(HomeAssistantError, "fresh"):
+            self.writer.begin(stage=2)
+        self.receive(self.feedback(7, 4))
+        with self.assertRaisesRegex(HomeAssistantError, "Pre-boost"):
+            self.writer.begin(mode="supply_extract")
+        with self.assertRaisesRegex(HomeAssistantError, "Leave boost"):
+            self.writer.begin(stage=2)
+        self.assertEqual(self.sent, [])
+
+    def test_conflicts_cancellation_timeout_and_disconnect_never_retry(self):
+        for event in ("competing", "changed", "cancel", "timeout", "disconnect"):
+            self.receive(self.normal)
+            command = self.writer.begin(stage=2)
+            with self.assertRaisesRegex(HomeAssistantError, "pending"):
+                self.writer.begin(stage=3)
+            before = len(self.sent)
+            if event == "competing":
+                self.receive(WRITE_REQUEST)
+            elif event == "changed":
+                self.receive(self.feedback(3, 1))
+            elif event == "cancel":
+                self.writer.cancel(command)
+            elif event == "disconnect":
+                self.writer.reset()
+            else:
+                self.now += 16
+            self.receive(WRITE_GRANT)
+            self.assertTrue(command.done.is_set())
+            self.assertIsNotNone(command.error)
+            self.assertEqual(len(self.sent), before)
+
+    def test_old_buffered_frames_cannot_grant_or_confirm_new_transmissions(self):
+        command = self.writer.begin(stage=2)
+        self.receive(WRITE_GRANT, received_at=command.sent_at)
+        self.assertEqual(self.sent, [WRITE_REQUEST])
+        self.receive(WRITE_GRANT)
+        self.receive(self.feedback(2, 1), received_at=command.sent_at)
+        self.assertFalse(command.done.is_set())
+        self.receive(self.feedback(2, 1))
+        self.assertIsNone(command.error)
+        self.assertTrue(command.done.is_set())
+
+    def test_invalid_input_and_transmission_failure_are_explicit(self):
+        for kwargs in (
+            {"stage": True}, {"stage": 1.5}, {"stage": 0}, {"stage": 8},
+            {"mode": "automatic"}, {}, {"stage": 2, "mode": "boost"},
+        ):
+            with self.assertRaises(HomeAssistantError):
+                self.writer.begin(**kwargs)
+        self.assertEqual(self.sent, [])
+
+        def broken_send(_):
+            raise OSError("converter disconnected")
+
+        self.writer._send = broken_send
+        command = self.writer.begin(stage=2)
+        self.assertTrue(command.done.is_set())
+        self.assertIn("converter disconnected", command.error)
+        self.assertIn("no automatic retry", command.error)
+
+    def test_expired_or_buffered_changed_blocks_block_grant_and_wrong_feedback_fails(self):
+        self.now += 119
+        command = self.writer.begin(stage=2)
+        self.now += 2
+        self.receive(WRITE_GRANT)
+        self.assertIn("expired", command.error)
+        self.assertEqual(self.sent, [WRITE_REQUEST])
+        self.receive(self.normal)
+        command = self.writer.begin(stage=2)
+        self.receive(self.feedback(3, 1), received_at=command.sent_at)
+        self.receive(WRITE_GRANT)
+        self.assertIn("changed", command.error)
+        self.assertEqual(len(self.sent), 2)
+        self.receive(self.normal)
+        command = self.writer.begin(stage=2)
+        self.receive(WRITE_GRANT)
+        self.receive(self.feedback(3, 1))
+        self.assertIn("did not confirm", command.error)
 
 
 class PassiveRecordingTest(unittest.TestCase):

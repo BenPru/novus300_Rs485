@@ -5,14 +5,16 @@
 
 [Deutsche Dokumentation](README.de.md)
 
-> **XOR beta `2026.11.28b1`:** this branch adds a hardware/firmware profile
+> **XOR beta `2026.11.28b2`:** this branch adds a hardware/firmware profile
 > selector and passive support for the protocol in [issue #10](https://github.com/BenPru/novus300_Rs485/issues/10).
-> XOR is **read-only**, with an experimental selected-stage sensor (1-7),
+> XOR is **read-only by default**, with an experimental selected-stage sensor (1-7),
 > operating-mode feedback (supply/extract, extract only, supply only, boost),
 > diagnostic pages and bus clock. All seven stages are owner-confirmed; captures
-> confirm 1/2/3 and 7 during boost. Temperatures and writes remain unsupported.
+> confirm 1/2/3 and 7 during boost. **New: optional stage/mode writes including
+> boost, at your own risk. No successful hardware write or safe timing confirmed.**
+> Temperatures remain unmapped.
 > This is separate from CRC16/TFT beta 2026.11.26b1.
-> [Beta installation and recording instructions](docs/DIAGNOSTICS.md#xor-beta-20261128b1).
+> [Beta installation, write opt-in and recording instructions](docs/DIAGNOSTICS.md#xor-beta-20261128b2).
 
 Home Assistant integration for reading and controlling a Paul Novus 300
 ventilation unit through its RS-485 bus. It exposes temperatures, operating
@@ -78,11 +80,12 @@ participant may later reassert it. Frost-setting changes are also not reliably
 reflected on the panel; HA's parameter display alone is not device readback.
 These limitations prevent a claim that all write functions are fully validated.
 
-**Separate betas:** [2026.11.28b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.28b1)
-is the read-only LED/XOR beta, adding experimental supply/extract, one-fan and
+**Separate betas:** [2026.11.28b2](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.28b2)
+is the LED/XOR beta, adding default-off experimental stage/mode writes and supply/extract, one-fan and
 boost feedback. All twelve issue #10 recordings replay successfully; stages
 1/2/3 and 7 during boost have labelled capture evidence. Unknown modes stay
-unknown; no airflow measurement or write support is inferred.
+unknown; no airflow measurement or verified hardware-write support is inferred.
+The write opt-in is under Configure > General; no power, filter or plant writes.
 [2026.11.26b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.26b1)
 on `beta/crc16-rd` is the CRC16/TFT beta, not an XOR update. It separates selected
 mode (`0x29`) from applied mode (`0x27`), preserves boost as an overlay and
