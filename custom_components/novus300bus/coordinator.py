@@ -8,7 +8,6 @@ import logging
 import threading
 from collections import deque
 from datetime import datetime, timedelta
-from time import monotonic
 from typing import Any
 
 import serial
@@ -25,7 +24,6 @@ from .const import (
     DEFAULT_HARDWARE_PROFILE,
     HARDWARE_PROFILES,
     PROFILE_XOR,
-    CONF_XOR_ALLOW_WRITES,
     CONF_AWAY_DURATION_MINUTES,
     CONF_BAUDRATE,
     CONF_BOOST_DURATION_MINUTES,
@@ -54,7 +52,6 @@ from .const import (
 )
 from .capture import PassiveRecording
 from .xor_protocol import NovusXorParser
-from .xor_writer import NovusXorWriter, WRITE_TIMEOUT
 from .protocol import (
     MODE_REQUEST_VALUES,
     NovusFrameParser,
@@ -132,7 +129,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         self._config = config
         if self.hardware_profile not in HARDWARE_PROFILES:
             raise HomeAssistantError(f"Unknown Novus hardware profile: {self.hardware_profile}")
-        self._parser = NovusXorParser() if self.is_xor else NovusFrameParser(
+        self._parser = NovusXorParser() if self.read_only else NovusFrameParser(
             dynamic_bus_addresses=config.get(
                 CONF_DYNAMIC_BUS_ADDRESSES, DEFAULT_DYNAMIC_BUS_ADDRESSES
             )
@@ -141,9 +138,8 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         self._serial_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
-        self._values: dict[str, NovusValue] = {} if self.is_xor else dict(KNOWN_IDENTITIES)
-        store_suffix = ".xor" if self.is_xor else ""
-        self._xor_writer = NovusXorWriter(self._send_xor_frame)
+        self._values: dict[str, NovusValue] = {} if self.read_only else dict(KNOWN_IDENTITIES)
+        store_suffix = ".xor" if self.read_only else ""
         self._counter_store = Store[dict[str, NovusValue]](
             hass, 1, f"{DOMAIN}.{entry_id}.counters{store_suffix}"
         )
@@ -161,18 +157,9 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         return self._config.get(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE)
 
     @property
-    def is_xor(self) -> bool:
-        """Keep protocol selection independent of the write opt-in."""
-        return self.hardware_profile == PROFILE_XOR
-
-    @property
-    def xor_writes_enabled(self) -> bool:
-        return self.is_xor and self._config.get(CONF_XOR_ALLOW_WRITES) is True
-
-    @property
     def read_only(self) -> bool:
         """Return whether all device writes must be blocked."""
-        return self.is_xor and not self.xor_writes_enabled
+        return self.hardware_profile == PROFILE_XOR
 
     @property
     def device_info(self) -> dict:
@@ -181,14 +168,14 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             "identifiers": {(DOMAIN, "novus300")},
             "name": "Paul Novus 300",
             "manufacturer": "Paul",
-            "model": "Novus 300 (XOR, experimental)" if self.is_xor else "Novus 300 (FOCUS250)",
-            "sw_version": None if self.is_xor else "BUS 1.7.1",
+            "model": "Novus 300 (XOR, experimental)" if self.read_only else "Novus 300 (FOCUS250)",
+            "sw_version": None if self.read_only else "BUS 1.7.1",
         }
 
     def ensure_writable(self) -> None:
         """Fail before any transmission or optimistic local mutation."""
-        if self.is_xor:
-            raise HomeAssistantError("The XOR hardware/firmware profile is read-only for CRC16 commands")
+        if self.read_only:
+            raise HomeAssistantError("The XOR hardware/firmware profile is read-only")
 
     def start_passive_recording(self) -> None:
         """Record received bytes only, using the existing reader connection."""
@@ -200,16 +187,12 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
     def protocol_diagnostics(self) -> dict:
         """Return experimental decoder details where available."""
         if isinstance(self._parser, NovusXorParser):
-            return {
-                **self._parser.diagnostics(),
-                "writes_enabled": self.xor_writes_enabled,
-                "write_trial": self._xor_writer.diagnostics(),
-            }
+            return self._parser.diagnostics()
         return {"framing": "CRC16", "read_only": False}
 
     async def async_start(self) -> None:
         """Start the serial reader thread."""
-        if not self.is_xor:
+        if not self.read_only:
             await self._async_restore_counters()
         self._thread = threading.Thread(
             target=self._read_serial,
@@ -217,7 +200,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             daemon=True,
         )
         self._thread.start()
-        if not self.is_xor and self._config.get(CONF_DAILY_TIME_SYNC, DEFAULT_DAILY_TIME_SYNC) and str(
+        if not self.read_only and self._config.get(CONF_DAILY_TIME_SYNC, DEFAULT_DAILY_TIME_SYNC) and str(
             self._config[CONF_SERIAL_PORT]
         ).startswith("socket://"):
             self._cancel_time_sync = async_track_time_change(
@@ -311,10 +294,6 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                         exclusive=True,
                     )
                 with serial_port:
-                    if self.is_xor:
-                        self._parser = NovusXorParser()
-                        if self.xor_writes_enabled:
-                            serial_port.write_timeout = 2
                     if not port.startswith("socket://"):
                         serial_port.dtr = False
                         serial_port.rts = False
@@ -323,20 +302,12 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                     LOGGER.info("Connected to Novus bus at %s", serial_port.port)
                     while not self._stop_event.is_set():
                         data = serial_port.read(serial_port.in_waiting or 1)
-                        received_at = monotonic()
                         if not data:
                             continue
                         timestamp = dt_util.utcnow().isoformat()
                         self.raw_log.append((timestamp, data.hex()))
                         self.passive_recording.feed(data, timestamp)
-                        if isinstance(self._parser, NovusXorParser):
-                            readings_batch = self._parser.feed(
-                                data,
-                                lambda frame: self._xor_writer.receive(frame, received_at),
-                            )
-                        else:
-                            readings_batch = self._parser.feed(data)
-                        for readings in readings_batch:
+                        for readings in self._parser.feed(data):
                             self.hass.loop.call_soon_threadsafe(
                                 self._async_publish, dict(readings)
                             )
@@ -345,44 +316,8 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                     LOGGER.warning("Novus serial reader disconnected: %s", err)
                     self._stop_event.wait(5)
             finally:
-                if self.is_xor:
-                    self._xor_writer.reset()
                 with self._serial_lock:
                     self._serial = None
-
-    def _send_xor_frame(self, frame: bytes) -> None:
-        if not self.xor_writes_enabled or self._stop_event.is_set():
-            raise HomeAssistantError("Experimental XOR writes are disabled")
-        with self._serial_lock:
-            port = self._serial
-            if port is None or not port.port.startswith("socket://"):
-                raise HomeAssistantError("XOR writes require a connected socket:// converter")
-            if port.write(frame) != len(frame):
-                raise HomeAssistantError("Incomplete XOR write; command will not be retried")
-
-    async def async_set_xor_control(
-        self, *, stage: int | None = None, mode: str | None = None
-    ) -> None:
-        """Send only an explicitly requested XOR stage/mode, without CRC16 fallbacks."""
-        if not self.xor_writes_enabled:
-            raise HomeAssistantError("Experimental XOR writes are disabled")
-        beginning = self.hass.async_add_executor_job(
-            lambda: self._xor_writer.begin(stage=stage, mode=mode)
-        )
-        try:
-            command = await asyncio.shield(beginning)
-        except asyncio.CancelledError:
-            command = await beginning
-            self._xor_writer.cancel(command)
-            raise
-        try:
-            confirmed = await self.hass.async_add_executor_job(command.done.wait, WRITE_TIMEOUT)
-            if not confirmed:
-                raise HomeAssistantError("XOR feedback timed out; no automatic retry")
-            if command.error:
-                raise HomeAssistantError(command.error)
-        finally:
-            self._xor_writer.cancel(command)
 
     def _send_frame(self, frame: bytes) -> None:
         """Write one frame to the bridge connection."""

@@ -9,7 +9,6 @@ PROFILE_CRC16: Final = "crc16"
 PROFILE_XOR: Final = "xor"
 HARDWARE_PROFILES: Final = (PROFILE_CRC16, PROFILE_XOR)
 DEFAULT_HARDWARE_PROFILE: Final = PROFILE_CRC16
-CONF_XOR_ALLOW_WRITES: Final = "xor_allow_writes"
 
 CONF_SERIAL_PORT: Final = "serial_port"
 CONF_BAUDRATE: Final = "baudrate"

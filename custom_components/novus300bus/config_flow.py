@@ -17,7 +17,6 @@ from .const import (
     DEFAULT_HARDWARE_PROFILE,
     HARDWARE_PROFILES,
     PROFILE_XOR,
-    CONF_XOR_ALLOW_WRITES,
     CONF_AWAY_DURATION_MINUTES,
     CONF_BAUDRATE,
     CONF_DAILY_TIME_SYNC,
@@ -258,11 +257,6 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Configure how Home Assistant reaches the RS-485 bus."""
         if user_input is not None:
-            if user_input.get(
-                CONF_HARDWARE_PROFILE,
-                self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE),
-            ) != self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE):
-                user_input = {**user_input, CONF_XOR_ALLOW_WRITES: False}
             return self._store(user_input)
         return self.async_show_form(
             step_id="bus",
@@ -359,21 +353,15 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
         german = self.hass.config.language.startswith("de")
         if self._read_only:
             return (
-                "XOR-Beta: standardmäßig nur lesend. Experimentelle Schreibfreigabe unten "
-                "nur auf eigene Gefahr: Buskollisionen, falsche Einstellungen und "
-                "Lüftungsunterbrechungen sind möglich; Timing und Hardwarewirkung unbestätigt. "
-                "Nur Stufen und Betriebsarten einschließlich Boost, keine Anlagenparameter, "
-                "Uhrzeitsynchronisation, Registerabfragen oder 0-10-V-Steuerung. "
-                "Aktivieren sendet nichts; danach erscheinen zwei Auswahl-Entitäten. "
-                "Keine Automationen; nur beaufsichtigt mit erreichbarem Bedienteil testen."
+                "XOR-Beta: nur passives Lesen. Hardware-/Firmwareversion noch unbekannt. "
+                "Keine Steuerung, Uhrzeitsynchronisation oder Registerabfragen. "
+                "Für eine Diagnose am Gerät '120 Sekunden passiv aufzeichnen' drücken, "
+                "danach die Diagnose herunterladen."
                 if german else
-                "XOR beta: read-only by default. Enable experimental writes below at your "
-                "own risk: bus collisions, incorrect settings and interrupted ventilation "
-                "are possible; timing and hardware effects are unverified. "
-                "Stages and operating modes including boost only, not plant parameters, "
-                "clock synchronization, register requests or 0-10 V output. "
-                "Enabling sends nothing; two select entities appear afterwards. "
-                "No automations; test only while supervised with the panel accessible."
+                "XOR beta: passive reading only. Actual hardware/firmware version still unknown. "
+                "No controls, clock synchronization or register requests. "
+                "For diagnostics, press 'Record 120 seconds (passive)' on the device, "
+                "then download diagnostics."
             )
         if not missing:
             return (
@@ -455,12 +443,7 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
             if self._read_only or profile != self._value(
                 CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE
             ):
-                changes = {CONF_HARDWARE_PROFILE: profile}
-                if profile != self._value(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE):
-                    changes[CONF_XOR_ALLOW_WRITES] = False
-                elif CONF_XOR_ALLOW_WRITES in user_input:
-                    changes[CONF_XOR_ALLOW_WRITES] = user_input[CONF_XOR_ALLOW_WRITES] is True
-                return self._save(changes)
+                return self._save({CONF_HARDWARE_PROFILE: profile})
             user_input = self._flatten_sections(
                 user_input, (f"fan_level_{level}" for level in range(1, 4))
             )
@@ -532,10 +515,6 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
             ): _profile_selector(),
         }
         if self._read_only:
-            fields[vol.Optional(
-                CONF_XOR_ALLOW_WRITES,
-                default=self._value(CONF_XOR_ALLOW_WRITES, False),
-            )] = bool
             return vol.Schema(fields)
         fields.update({
             vol.Required(

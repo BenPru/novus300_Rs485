@@ -2,21 +2,19 @@
 
 Versionierung als Datum: `JAHR.MONAT.TAG`. English: [CHANGELOG.md](CHANGELOG.md)
 
-## 2026.11.28b2 (XOR-Beta mit experimenteller Schreibfreigabe)
+## 2026.11.30b1 (rein lesender XOR-Ersatz)
 
 ### Highlights
-- **Standard AUS:** Konfigurieren > Allgemein > Experimentelles XOR-Schreiben aktivieren - auf eigene Gefahr.
-- **Stufen und Betriebsarten:** eigene XOR-Auswahl für Stufen 1-7, Zu-/Abluft, nur Abluft, nur Zuluft und Stoßlüftung.
-- **Hardware unbestätigt:** Bus-Arbitrierung, Konverter-Timing, Panelsynchronisation und Boost-Ablauf nicht verifiziert; nur beaufsichtigt mit erreichbarem Panel testen.
+- **2026.11.28b2 zurückgezogen:** Nach dem experimentellen Schreibversuch wurde ein Fan-Slave-Kommunikationsfehler gemeldet, der einen vollständigen Anlagenneustart erforderte. Release und Tag von b2 entfernt; keine weiteren Schreibtests.
+- **XOR wieder strikt lesend:** Writer, Freigabe und Steuerungs-Selects entfernt, nicht nur ausgeschaltet. Ein gespeichertes `xor_allow_writes: true` kann Schreiben nicht aktivieren.
+- Stufen-/Modus-/Boost-Rückmeldung und passive Aufnahme aus 2026.11.28b1 bleiben erhalten. CRC16-Funktionen unverändert.
+- 86 Offline-Tests bestanden, einschließlich Schreibsperre bei gespeicherter b2-Freigabe; alle zwölf bisherigen Mitschnitte erfolgreich nachgespielt (64 Blockgrößenprüfungen).
 
-### Hinweise
-- Aktivieren sendet nichts. Freigabe bleibt bis zum Ausschalten gespeichert; Profilwechsel setzen sie auf AUS.
-- Beobachteter Request/Grant und frischer empfangener 16-Byte-Block; nur Stufe/Modus werden geändert. Anschließende passende Controller-Rückmeldung erforderlich, keine automatische Wiederholung oder optimistische Anzeige.
-- Fehlende/alte/unbekannte Blöcke, konkurrierende Befehle, Änderungen vor dem Grant und Verbindungsabbrüche werden abgewiesen. Fehler/Timeout beweist nicht, dass die Anlage unverändert blieb.
-- Boost setzt Stufe 7; zum Verlassen ist eine zuvor beobachtete normale Stufe nötig. Kein zusätzlicher HA-Timer.
-- Ein/Aus, Filter, Anlagenparameter, Uhrzeit, Dumps und 0-10 V bleiben für XOR gesperrt. CRC16 und Produktivinstallationen unverändert.
-- **98 Offline-Tests bestanden**; alle zwölf Mitschnitte aus Ticket #10 erhalten die Rücklesewerte bei vier Blockgrößen (64 Prüfungen). Kein Live-Schreibversuch.
-- [Installation, Risiken und optionaler einzelner Stufentest](docs/DIAGNOSTICS.de.md#xor-beta-20261128b2).
+### Belege und ausstehender Test
+- Anhang protokolliert nur Request `01020292107d`, keinen Grant oder Stufenblock. Empfang endet etwa 146 ms nach protokolliertem Senden; der LED-Fehler selbst ist im Busmitschnitt nicht enthalten.
+- Panelfoto und beigefügte Handbuchtabelle passen zu LEDs 2/3/4/5/7: Fan-Slave-Kommunikationsfehler, nicht inkompatible BUS-Version. Kein Nachweis sicheren Schreib-Timings oder eines Bus-Fehlerregisters.
+- **Noch offen, optional und nur passiv:** 120 Sekunden rund um das natürliche Boost-Ende bei normaler Panelnutzung aufzeichnen. Kurz vor Ablauf starten, LED-Wechselzeit notieren, vor Download mindestens 125 Sekunden warten. Keine HA-Befehle, Resets oder Fehlerwiederholung.
+- Ersatz installieren, **nur HA neu starten**, XOR beibehalten. Bei manueller Installation alte Dateien vollständig ersetzen; siehe [Anleitung](docs/DIAGNOSTICS.de.md#xor-beta-20261130b1).
 
 ## 2026.11.28b1 (XOR-Beta, nur lesend)
 

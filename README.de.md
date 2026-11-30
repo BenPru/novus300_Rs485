@@ -4,15 +4,16 @@
 
 **English documentation:** [README.md](README.md)
 
-> **XOR-Beta `2026.11.28b2`:** Dieser Zweig ergänzt eine Hardware-/Firmwareprofilwahl
+> **XOR-Beta `2026.11.30b1`:** strikt lesender Ersatz für die zurückgezogene
+> **2026.11.28b2**, nach deren Schreibtest ein Fan-Slave-Kommunikationsfehler
+> gemeldet wurde. Keine Schreibfreigabe oder XOR-Steuerung mehr, auch bei alter
+> gespeicherter Freigabe. Dieser Zweig ergänzt eine Hardware-/Firmwareprofilwahl
 > und passive Unterstützung für das Protokoll aus [Ticket #10](https://github.com/BenPru/novus300_Rs485/issues/10).
-> XOR ist **standardmäßig nur lesend**: gewählte Stufe (1-7), Betriebsart (Zu-/Abluft, nur
+> XOR ist **nur lesend**: gewählte Stufe (1-7), Betriebsart (Zu-/Abluft, nur
 > Abluft, nur Zuluft, Stoßlüftung), Seitendiagnose und Busuhr. Alle sieben Stufen
 > sind nutzerbestätigt; Mitschnitte belegen 1/2/3 sowie 7 bei Stoßlüftung.
-> **Neu: optionale Stufen-/Modusschreibfreigabe einschließlich Boost auf eigene
-> Gefahr. Hardware-Schreiberfolg und sicheres Timing sind nicht bestätigt.**
-> Temperaturen bleiben offen. Getrennt von CRC16/TFT-Beta 2026.11.26b1.
-> [Beta installieren, Schreibfreigabe und Aufzeichnung](docs/DIAGNOSTICS.de.md#xor-beta-20261128b2).
+> Temperaturen und Schreiben bleiben offen. Getrennt von CRC16/TFT-Beta 2026.11.26b1.
+> [Beta installieren und ausstehender passiver Test](docs/DIAGNOSTICS.de.md#xor-beta-20261130b1).
 
 
 <img width="586" height="1380" alt="image" src="https://github.com/user-attachments/assets/04bfeca0-c872-4f2a-9d46-2d0a34c71c43" />
@@ -52,7 +53,7 @@ anfordern (Automatik, Stufe 1–3, Abwesend, Stoßlüftung).
 
 ## Getestete Hardware und Kompatibilität
 
-Stand **28.11.2026**. Getestet sind diese Kombinationen, **nicht pauschal jede
+Stand **30.11.2026**. Getestet sind diese Kombinationen, **nicht pauschal jede
 Novus desselben Baujahrs**. Die Baujahre stammen aus Nutzerangaben; zur 2011er
 liegen datierte Bauteilaufkleber vor. Profil nach aufgezeichnetem Protokoll
 wählen, nicht allein nach Baujahr oder Aussehen des Bedienteils.
@@ -83,13 +84,17 @@ Auch Frostschutzänderungen werden nicht zuverlässig am Panel angezeigt;
 die HA-Parameteranzeige allein ist keine Geräterücklesebestätigung.
 Deshalb sind nicht pauschal alle Schreibfunktionen als vollständig geprüft anzusehen.
 
-**Getrennte Betas:** [2026.11.28b2](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.28b2)
-ist die LED/XOR-Beta mit standardmäßig gesperrtem experimentellem Stufen-/Modusschreiben sowie Zu-/Abluft-, Einlüfter-
+**XOR-Schreibfehler:** Panelfoto und Handbuchtabelle aus Ticket #10 passen zu
+LEDs 2/3/4/5/7: **Fan-Slave-Kommunikationsfehler**, nicht inkompatible BUS-Version.
+Die experimentelle b2 wurde nach dieser Fehlermeldung zurückgezogen; keine
+weiteren Schreibtests. Das Foto zeigt weder Fehlerregister noch sicheres Bus-Timing.
+
+**Getrennte Betas:** [2026.11.30b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.30b1)
+ist die nur lesende LED/XOR-Beta mit experimenteller Zu-/Abluft-, Einlüfter-
 und Stoßlüftungsrückmeldung. Alle zwölf Mitschnitte aus Ticket #10 erfolgreich
 nachgespielt; Stufen 1/2/3 sowie 7 bei Stoßlüftung sind mit beschrifteten
 Rohdaten belegt. Unbekannte Modi bleiben unbekannt; keine gemessenen Luftströme
-oder bestätigte Hardware-Schreibunterstützung daraus ableiten.
-Freigabe unter Konfigurieren > Allgemein; Ein/Aus, Filter und Anlagenparameter bleiben gesperrt.
+oder Schreibunterstützung daraus ableiten.
 [2026.11.26b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.26b1)
 auf `beta/crc16-rd` ist die CRC16/TFT-Beta, kein XOR-Update. Sie trennt gewählten
 Modus (`0x29`) und angewendeten Modus (`0x27`), berücksichtigt Boost als

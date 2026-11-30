@@ -1,7 +1,6 @@
 """Passive decoder for the alternative protocol observed in issue #10."""
 
 from collections import Counter, OrderedDict
-from collections.abc import Callable
 from datetime import datetime
 from functools import reduce
 from operator import xor
@@ -43,9 +42,7 @@ class NovusXorParser:
         length, kind = data[offset + 1 : offset + 3]
         return length + 4 if length in FRAME_LENGTHS.get(kind, ()) else None
 
-    def feed(
-        self, data: bytes, on_frame: Callable[[bytes], None] | None = None
-    ) -> list[dict[str, NovusValue]]:
+    def feed(self, data: bytes) -> list[dict[str, NovusValue]]:
         """Accept arbitrary TCP/serial chunks, including partial frames."""
         readings = []
         with self._lock:
@@ -62,8 +59,6 @@ class NovusXorParser:
                         self._frames += 1
                         self._counts[f"{frame[0]:02x}:{frame[2]:02x}"] += 1
                         values = self._decode(frame)
-                        if on_frame is not None:
-                            on_frame(frame)
                         now = monotonic()
                         if values or now - self._last_update >= 1:
                             self._last_update = now

@@ -5,8 +5,31 @@
 <a id="xor-beta-20261123b1"></a>
 <a id="xor-beta-20261124b1"></a>
 <a id="xor-beta-20261128b1"></a>
+<a id="xor-beta-20261128b2"></a>
 
-## XOR beta 2026.11.28b2
+## XOR beta 2026.11.30b1
+
+**2026.11.28b2 is withdrawn; its release and tag have been removed.** A write
+attempt was followed by a reported fan-slave communication fault requiring a
+ventilation power cycle. This replacement removes the writer, opt-in and XOR
+control entities entirely. A saved `xor_allow_writes: true` is ignored.
+No further write tests or fault reproduction are requested. Existing stage,
+mode and boost feedback are retained. Update to this version even if b2's
+write option is already disabled.
+
+The supplied panel photo matches LEDs **2/3/4/5/7 ON, 1/6 OFF**. The manual
+table identifies this as **Communication error of the fan slave / Lack of
+BUS-communication**, not the separate incompatible-BUS-version pattern.
+This identifies the panel fault, not a decoded bus register or exact cause.
+The attachment logs only the handshake request, no grant or stage block;
+the last received byte is about 146 ms after the logged send. Its passive
+recording is unfinished and does not directly show the later fault.
+
+**Still pending, optional and passive only:** a 120-second recording around
+boost's **natural expiry**, during its next normal use from the physical panel.
+Start shortly before the expected expiry, note the LED change time and wait
+at least 125 seconds before downloading diagnostics. No manual early
+cancellation, HA commands, resets or additional single-fan tests are needed.
 
 The separate `beta/xor-read-only` branch supports the checksum-valid alternative
 protocol found in the issue #10 recordings. The labels identify **protocol
@@ -14,10 +37,9 @@ profiles**, not established hardware/firmware generations:
 
 - **CRC16 - reference installation (TFT ETA0036E29A):** existing integration
   behaviour, including configured write features. Default for existing entries.
-- **XOR - issue #10 variant (HW/FW unknown, experimental beta):** read-only by
-  default. A separate, explicit opt-in permits experimental stage/mode writes.
-  Time synchronization, parameter requests, power/filter/plant controls and
-  optional Tinkerforge output stay blocked, even with that opt-in.
+- **XOR - issue #10 variant (HW/FW unknown, read-only beta):** no serial writes,
+  scheduled time synchronization, parameter requests, fan/select/switch controls
+  or optional Tinkerforge output. Even direct write service calls are rejected.
 
 The beta exposes **Selected fan stage (experimental)**,
 `sensor.novus300_xor_fan_stage`, a validated-frame counter, the last changed raw data page
@@ -54,54 +76,18 @@ and diagnostics. The stage sensor's `boost_status` attribute is `active`,
 All six manual mode changes in the supplied capture are reproduced offline;
 automatic boost expiry has not yet been captured.
 
-### Experimental writing: OFF by default, at your own risk
-
-In **Configure > General and unit settings**, with XOR already selected, enable
-**Enable experimental XOR writes - at my own risk**. Saving reloads the
-integration and exposes `select.novus300_xor_stage` (1-7) and
-`select.novus300_xor_mode` (the four modes above). Enabling alone sends nothing.
-The option persists across HA restarts; **disable it again after testing**.
-Changing profiles resets it to OFF. CRC16 does not use this flag.
-
-**No successful hardware write is established.** This is an experimental
-implementation of the observed `01020292107d` request, `0202032010cd` grant
-and `01:20` block transfer, not verified bus arbitration. It shares the physical
-panel's observed identity; converter buffering, panel traffic and TX echoes can
-cause collisions, wrong settings, timeouts or interrupted ventilation.
-Offline tests cannot establish safe timing or panel synchronization.
-Only test while supervised, with the physical panel accessible, and only modes
-permitted for the installation. Do not automate writes or repeatedly retry failures.
-
-The writer requires a checksum-valid **04:00 block received in this connection
-within 120 seconds**. After restart or an expiry, first use the physical panel
-normally to obtain a new block; it does not guess defaults, restore old blocks
-or request dumps. It copies all 16 bytes, changes only stage/mode and recalculates
-XOR. It sends one request, waits for the grant, then sends one block and waits
-for matching controller feedback. Unknown values, competing panel writes,
-changed blocks before the grant, disconnects and timeouts abort without retry.
-Already-buffered frames and request echoes cannot confirm a command. An error
-does **not** prove the device stayed unchanged; check the panel before continuing.
-
-Stage changes preserve the current non-boost airflow mode. Boost requests stage
-7; leaving boost restores the last non-boost stage observed in this connection.
-If that stage is unknown, leave boost at the physical panel instead. Stage
-selection during boost is rejected. No HA boost-expiry timer is added; the
-controller's timer behaviour remains unverified.
-
-For an optional first test, start the passive recording, make **one normal
-stage change** from HA and note time, requested stage, LEDs, result/error and
-any unusual behaviour. Check/restore normal operation at the panel. Wait for
-the recording to finish, download diagnostics **before disabling/reloading**,
-then disable writes. `protocol.write_trial` includes the latest transmitted
-frames and result; `raw_bus_log` / `passive_recording` remain receive-only.
-There is no need to test single-fan modes or resets.
+**Writing remains blocked, without an unlock switch.** The observed stage
+change involves a handshake and a 16-byte block, not an isolated stage command.
+Bus roles, safe arbitration and preservation of the other fields are not
+established. Replaying a captured block through a generic TCP converter is not
+a verified write implementation, even after the stage display has been checked.
 
 ### Install and select the profile
 
 1. Back up Home Assistant and the existing integration files.
 2. Open **HACS > Paul Novus 300 RS-485 Bus > three-dot menu > Redownload**.
    Enable prereleases if needed; under **Need a different version?**, select
-   **2026.11.28b2**, if listed. This is the XOR beta, not CRC16/TFT beta 2026.11.26b1.
+   **2026.11.30b1**, if listed. This is the XOR beta, not CRC16/TFT beta 2026.11.26b1.
    If the prerelease is not listed, use the manual alternative below.
 3. Restart **Home Assistant**, not the ventilation unit. Open **Settings >
    Devices & services > Paul Novus 300 RS-485 Bus > Configure > General and unit
@@ -114,12 +100,15 @@ There is no need to test single-fan modes or resets.
    Do not select CRC16 on the XOR unit to try to enable controls.
 
 **Manual alternative:** download the
-[beta source ZIP](https://github.com/BenPru/novus300_Rs485/archive/refs/tags/2026.11.28b2.zip).
+[beta source ZIP](https://github.com/BenPru/novus300_Rs485/archive/refs/tags/2026.11.30b1.zip).
 Move the old `/config/custom_components/novus300bus` folder to a backup location
 **outside** `custom_components`. Extract only
 `custom_components/novus300bus` from the ZIP into `/config/custom_components/`,
 then follow steps 3-4. Do not copy the repository root or overwrite other
-integrations. Roll back by reinstalling stable **2026.11.21** (or the backed-up
+integrations. Replace the whole old integration folder, rather than overlaying
+files: do not leave b2's `xor_writer.py` behind. The removed write controls
+must no longer be available; remove any automations targeting them.
+Roll back by reinstalling stable **2026.11.21** (or the backed-up
 folder) and restarting HA; restore the backup if configuration recovery is needed.
 
 ### Record without sending any command

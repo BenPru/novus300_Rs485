@@ -236,7 +236,7 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     async_add_entities(
         [
             NovusSensor(coordinator, description)
-            for description in (XOR_SENSORS if coordinator.is_xor else SENSORS)
+            for description in (XOR_SENSORS if coordinator.read_only else SENSORS)
         ]
     )
 

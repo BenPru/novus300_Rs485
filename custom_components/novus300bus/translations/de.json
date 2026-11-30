@@ -3,7 +3,7 @@
     "hardware_profile": {
       "options": {
         "crc16": "CRC16 - Referenzanlage (TFT ETA0036E29A)",
-        "xor": "XOR - Variante aus Ticket #10 (HW/FW unbekannt, experimentelle Beta)"
+        "xor": "XOR - Variante aus Ticket #10 (HW/FW unbekannt, Beta nur lesend)"
       }
     }
   },
@@ -18,7 +18,7 @@
           "dynamic_bus_addresses": "Dynamische Bus-Adressen akzeptieren (experimentell)"
         },
         "data_description": {
-          "hardware_profile": "Nach bestätigtem Protokoll wählen, nicht nach vermuteter Firmwaregeneration. XOR ist standardmäßig nur lesend; separate experimentelle Stufen-/Modus-Schreibfreigabe unter Konfigurieren > Allgemein. Uhrzeit und 0-10 V bleiben gesperrt. Dynamische Busadressen gelten nur für CRC16.",
+          "hardware_profile": "Nach bestätigtem Protokoll wählen, nicht nach vermuteter Firmwaregeneration. XOR sperrt alle Geräteschreibzugriffe einschließlich Uhrzeitsynchronisation und optionaler 0-10-V-Steuerung. Dynamische Busadressen gelten nur für CRC16.",
           "dynamic_bus_addresses": "Akzeptiert zusätzlich CRC-gültige Empfangsframes mit einem anderen ersten Headerbyte als 00/01. Das zweite Headerbyte ist bereits uneingeschränkt. Ändert weder Schreibziele noch Bus-Timing und ordnet Adressen keinen Geräten zu."
         }
       },
@@ -40,7 +40,7 @@
           "dynamic_bus_addresses": "Dynamische Bus-Adressen akzeptieren (experimentell)"
         },
         "data_description": {
-          "hardware_profile": "Nach bestätigtem Protokoll wählen, nicht nach vermuteter Firmwaregeneration. XOR ist standardmäßig nur lesend; separate experimentelle Stufen-/Modus-Schreibfreigabe unter Konfigurieren > Allgemein. Uhrzeit und 0-10 V bleiben gesperrt. Dynamische Busadressen gelten nur für CRC16.",
+          "hardware_profile": "Nach bestätigtem Protokoll wählen, nicht nach vermuteter Firmwaregeneration. XOR sperrt alle Geräteschreibzugriffe einschließlich Uhrzeitsynchronisation und optionaler 0-10-V-Steuerung. Dynamische Busadressen gelten nur für CRC16.",
           "dynamic_bus_addresses": "Akzeptiert zusätzlich CRC-gültige Empfangsframes mit einem anderen ersten Headerbyte als 00/01. Das zweite Headerbyte ist bereits uneingeschränkt. Ändert weder Schreibziele noch Bus-Timing und ordnet Adressen keinen Geräten zu."
         }
       },
@@ -57,7 +57,7 @@
       }
     },
     "abort": {
-      "read_only": "Diese Funktion bleibt bei XOR gesperrt, auch mit experimenteller Stufen-/Modus-Schreibfreigabe.",
+      "read_only": "Das XOR-Profil ist nur lesend. Die optionale 0-10-V-Lüftersteuerung ist gesperrt.",
       "reconfigure_successful": "Gespeichert, die Integration wird neu geladen."
     }
   },
@@ -76,7 +76,6 @@
         "title": "Allgemein und Anlageneinstellungen",
         "data": {
           "hardware_profile": "Hardware-/Firmwareprofil",
-          "xor_allow_writes": "Experimentelles XOR-Schreiben aktivieren - auf eigene Gefahr",
           "daily_time_sync": "Uhrzeit täglich synchronisieren",
           "boost_duration_minutes": "Dauer Stoßlüftung",
           "away_duration_minutes": "Abwesend: Lüftungszeit (min/h)",
@@ -84,10 +83,7 @@
           "filter_interval_days": "Filterintervall",
           "automatic": "Automatik-Modus"
         },
-        "data_description": {
-          "xor_allow_writes": "Standard AUS. Hardware-Schreiben unbestätigt: Buskollisionen, falsche Einstellungen oder Lüftungsunterbrechung möglich. Nur Stufen 1-7 und Betriebsarten einschließlich Boost. Aktivieren sendet keinen Befehl. Nicht automatisieren; nur mit erreichbarem Bedienteil testen. Danach wieder deaktivieren."
-        },
-        "description": "{source}\n\nEin Profilwechsel setzt die XOR-Schreibfreigabe auf AUS und lädt die Integration neu; andere Änderungen dieses Formulars werden dabei ignoriert. CRC16 nur bei bestätigter CRC16-Anlage auswählen.",
+        "description": "{source}\n\nEin Profilwechsel speichert nur die Profilauswahl und lädt die Integration neu; andere Änderungen dieses Formulars werden dabei ignoriert. XOR ist nur lesend. CRC16 nur bei bestätigter CRC16-Anlage auswählen.",
         "sections": {
           "fan_level_1": {
             "name": "Lüftungsstufe 1",
@@ -213,18 +209,6 @@
   },
   "entity": {
     "select": {
-      "xor_stage_control": {
-        "name": "XOR-Lüfterstufe (experimentell schreibend)"
-      },
-      "xor_mode_control": {
-        "name": "XOR-Betriebsart (experimentell schreibend)",
-        "state": {
-          "supply_extract": "Zu- und Abluft",
-          "extract_only": "Nur Abluft",
-          "supply_only": "Nur Zuluft",
-          "boost": "Stoßlüftung"
-        }
-      },
       "ventilation_mode": {
         "state": {
           "automatic": "Automatik",
