@@ -36,6 +36,10 @@ RUN_STATE_ICONS = {
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     """Set up the Novus switches."""
     coordinator: NovusCoordinator = entry.runtime_data
+    if coordinator.read_only:
+        # XOR: only the run state is known; bypass and summer flags are not on the bus.
+        async_add_entities([NovusPowerSwitch(coordinator)])
+        return
     async_add_entities(
         [
             NovusPowerSwitch(coordinator),

@@ -3,7 +3,8 @@
     "hardware_profile": {
       "options": {
         "crc16": "CRC16 - reference installation (TFT ETA0036E29A)",
-        "xor": "XOR - issue #10 variant (HW/FW unknown, read-only beta)"
+        "xor": "XOR - issue #10 variant (HW/FW unknown, read-only beta)",
+        "xor_tft": "XOR - TFT panel unit (SWZ.0015/16, ETA.0017; read-only)"
       }
     }
   },
@@ -236,6 +237,12 @@
       },
       "xor_frames_received": {
         "name": "XOR frames received"
+      },
+      "xor_bypass_upper_temperature": {
+        "name": "Bypass upper threshold"
+      },
+      "xor_bypass_lower_temperature": {
+        "name": "Bypass lower threshold"
       },
       "xor_clock": {
         "name": "Bus clock (experimental)"

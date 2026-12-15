@@ -2,6 +2,23 @@
 
 Versionierung als Datum: `JAHR.MONAT.TAG`. English: [CHANGELOG.md](CHANGELOG.md)
 
+## Unveröffentlicht (Fork): XOR-TFT-Profil und REAL_COM
+
+### Highlights
+- **Neues Hardwareprofil `xor_tft`** für XOR-Anlagen mit TFT-Bedienteil (Komponenten SWZ.0015/0016, ETA.0017, ST0.0040). Es bildet die XOR-Seiten auf die regulären Entitäten ab statt auf die experimentellen XOR-Sensoren:
+  - `select.novus300_ventilation_mode` (Zustand): Gerät `04` Seite `00` Byte 1; 1-3 Stufen, 4 Stoßlüftung, 5 Abwesend/Minimum, 6 Automatik, 8 Standby
+  - `switch.novus300_power` (Zustand, Betriebszustand): Uhr-Bytes 8/9
+  - `sensor.novus300_operating_time` / `fan_operating_time`: Adresse `02` Seite `f0`
+  - Stufenprozente und Stoß-/Abwesend-Minuten (Seite `10`) als Attribute und Optionen; Bypass-Schwellen (Seite `20`) als zwei Diagnosesensoren
+  - Uhrzeit der Anlage und Uhrabweichung
+- **Wie `xor` rein lesend:** jeder Schreibversuch bricht ab, bevor etwas gesendet wird; nur der Betriebsschalter wird angelegt (keine Bypass-/Sommerschalter, keine Lüfter-Entität). Nicht auf dem Bus vorhanden: Temperaturen, Bypass-Zustand, Meldungen.
+- **REAL_COM:** `socket://`-Verbindungen erkennen das ZLAN/Waveshare-REAL_COM-Protokoll an den ersten Bytes und dekodieren es (`FA 01 01`-Kopf, `FA 00`-Escape, Anmeldepaket). Schreiben über eine REAL_COM-Verbindung wird abgelehnt, bis geklärt ist, wie der Konverter `FA` in gesendeten Daten behandelt. Die Diagnose enthält einen Abschnitt `transport`.
+
+### Hinweise
+- Alle Zuordnungen sind mit beschrifteten Mitschnitten des Besitzers (Stufe 2-1-2, alle 12 Bedienteil-Aktionen, Standby/Einschalten) und den Bedienteil-Menüs geprüft.
+- Das Profil `xor` (Layout aus Ticket #10) bleibt unverändert.
+- 104 Offline-Tests bestehen (HA 2026.2.3).
+
 ## 2026.11.30b1 (rein lesender XOR-Ersatz)
 
 ### Highlights

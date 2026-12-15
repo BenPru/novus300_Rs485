@@ -7,7 +7,10 @@ DOMAIN: Final = "novus300bus"
 CONF_HARDWARE_PROFILE: Final = "hardware_profile"
 PROFILE_CRC16: Final = "crc16"
 PROFILE_XOR: Final = "xor"
-HARDWARE_PROFILES: Final = (PROFILE_CRC16, PROFILE_XOR)
+# XOR unit with TFT panel: mode in 04:00 byte 1, settings/counters decoded (read-only).
+PROFILE_XOR_TFT: Final = "xor_tft"
+XOR_PROFILES: Final = (PROFILE_XOR, PROFILE_XOR_TFT)
+HARDWARE_PROFILES: Final = (PROFILE_CRC16, PROFILE_XOR, PROFILE_XOR_TFT)
 DEFAULT_HARDWARE_PROFILE: Final = PROFILE_CRC16
 
 CONF_SERIAL_PORT: Final = "serial_port"

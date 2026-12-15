@@ -26,8 +26,9 @@ async def async_get_config_entry_diagnostics(
         },
         "message_history": coordinator.message_history(),
         "status_events": coordinator.status_events(),
+        "transport": coordinator.transport_info(),
         "raw_bus_log": {
-            "description": "Last received serial chunks (UTC time, hex bytes)",
+            "description": "Last received chunks as read from the port, before any REAL_COM decoding (UTC time, hex bytes)",
             "chunks": [{"time": t, "hex": h} for t, h in list(coordinator.raw_log)],
         },
     }

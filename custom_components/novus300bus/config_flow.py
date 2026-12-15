@@ -16,7 +16,7 @@ from .const import (
     CONF_HARDWARE_PROFILE,
     DEFAULT_HARDWARE_PROFILE,
     HARDWARE_PROFILES,
-    PROFILE_XOR,
+    XOR_PROFILES,
     CONF_AWAY_DURATION_MINUTES,
     CONF_BAUDRATE,
     CONF_DAILY_TIME_SYNC,
@@ -233,7 +233,7 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             step_id="reconfigure",
             menu_options=(
                 ["bus"]
-                if self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) == PROFILE_XOR
+                if self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) in XOR_PROFILES
                 else ["bus", "fan_control"]
             ),
         )
@@ -291,7 +291,7 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, str | int | bool] | None = None
     ) -> FlowResult:
         """Configure the optional 0-10 V fan control."""
-        if self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) == PROFILE_XOR:
+        if self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) in XOR_PROFILES:
             return self.async_abort(reason="read_only")
         if user_input is not None:
             return self._store(user_input)
@@ -401,7 +401,7 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
 
     @property
     def _read_only(self) -> bool:
-        return self._value(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) == PROFILE_XOR
+        return self._value(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) in XOR_PROFILES
 
     def _save(self, user_input: dict[str, str | int | bool]) -> FlowResult:
         """Store one dialog's values without dropping the other dialogs' options."""

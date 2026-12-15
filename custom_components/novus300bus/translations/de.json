@@ -3,7 +3,8 @@
     "hardware_profile": {
       "options": {
         "crc16": "CRC16 - Referenzanlage (TFT ETA0036E29A)",
-        "xor": "XOR - Variante aus Ticket #10 (HW/FW unbekannt, Beta nur lesend)"
+        "xor": "XOR - Variante aus Ticket #10 (HW/FW unbekannt, Beta nur lesend)",
+        "xor_tft": "XOR - Gerät mit TFT-Bedienteil (SWZ.0015/16, ETA.0017; nur lesend)"
       }
     }
   },
@@ -236,6 +237,12 @@
           "supply_only": "Nur Zuluft",
           "boost": "Stoßlüftung"
         }
+      },
+      "xor_bypass_upper_temperature": {
+        "name": "Bypass obere Schwelle"
+      },
+      "xor_bypass_lower_temperature": {
+        "name": "Bypass untere Schwelle"
       },
       "xor_clock": {
         "name": "Busuhr (experimentell)"

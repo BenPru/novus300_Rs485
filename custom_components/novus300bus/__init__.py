@@ -70,6 +70,9 @@ PLATFORMS = (
 )
 
 def _platforms(coordinator: NovusCoordinator) -> tuple[Platform, ...]:
+    if coordinator.xor_tft:
+        # Read-only mapping onto the regular entities; writes raise in the coordinator.
+        return (Platform.SENSOR, Platform.BUTTON, Platform.SELECT, Platform.SWITCH)
     return (Platform.SENSOR, Platform.BUTTON) if coordinator.read_only else PLATFORMS
 
 

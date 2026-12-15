@@ -229,15 +229,34 @@ XOR_SENSORS = (
     ),
 )
 
+# XOR TFT layout: regular counters plus the bypass thresholds from page 20.
+XOR_TFT_SENSORS = (
+    *(d for d in SENSORS if d.key in ("operating_time", "fan_operating_time")),
+    *(d for d in XOR_SENSORS if d.key != "xor_operating_mode"),
+    NovusSensorDescription(
+        "xor_bypass_upper_temperature", "Bypass upper threshold",
+        SensorDeviceClass.TEMPERATURE,
+        UnitOfTemperature.CELSIUS,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    NovusSensorDescription(
+        "xor_bypass_lower_temperature", "Bypass lower threshold",
+        SensorDeviceClass.TEMPERATURE,
+        UnitOfTemperature.CELSIUS,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+)
+
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     """Set up Novus sensors."""
     coordinator: NovusCoordinator = entry.runtime_data
+    if coordinator.xor_tft:
+        descriptions = XOR_TFT_SENSORS
+    else:
+        descriptions = XOR_SENSORS if coordinator.read_only else SENSORS
     async_add_entities(
-        [
-            NovusSensor(coordinator, description)
-            for description in (XOR_SENSORS if coordinator.read_only else SENSORS)
-        ]
+        [NovusSensor(coordinator, description) for description in descriptions]
     )
 
 
@@ -370,6 +389,15 @@ class NovusSensor(CoordinatorEntity[NovusCoordinator], SensorEntity, RestoreEnti
     @property
     def extra_state_attributes(self) -> dict[str, float | int | str]:
         """Expose the message details and observed status changes."""
+        if self._description.key == "xor_fan_stage" and self.coordinator.xor_tft:
+            raw = self.coordinator.data.get("xor_fan_stage_raw")
+            attributes = {
+                "source": "04:00 byte 8 (page byte = 0)",
+                "interpretation": "Last manual stage; the current mode is the ventilation mode select",
+            }
+            if isinstance(raw, int):
+                attributes["raw_value"] = raw
+            return attributes
         if self._description.key == "xor_fan_stage":
             raw = self.coordinator.data.get("xor_fan_stage_raw")
             mode = self.coordinator.data.get("xor_operating_mode")

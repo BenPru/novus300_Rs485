@@ -7,7 +7,7 @@ from operator import xor
 from threading import Lock
 from time import monotonic
 
-from .protocol import NovusValue
+from .protocol import NovusValue, VENTILATION_MODES
 
 # Only type/length combinations actually present in the supplied recordings.
 FRAME_LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: (17,), 0x0F: (0,)}
@@ -23,10 +23,37 @@ OPERATING_MODES = {
 }
 
 
+# Layout "tft": XOR unit with TFT panel (SWZ.0015/0016, ETA.0017, ST0.0040), decoded
+# from owner-labelled captures (2026-12). Mode numbers match the CRC16 VENTILATION_MODES,
+# except standby, which is 8 here. Byte offsets count the page byte as byte 0.
+TFT_MODES = {**{k: v for k, v in VENTILATION_MODES.items() if k}, 8: "standby"}
+TFT_MODE_BYTE = 1  # unit 04 page 00; the clock frame carries the same value in byte 8
+TFT_LAST_STAGE_BYTE = 8  # unit 04 page 00: last manual stage, kept during standby
+TFT_SETTINGS = {  # unit 04 page 10, panel-confirmed
+    1: "fan_level_1_percentage",
+    2: "fan_level_2_percentage",
+    3: "fan_level_3_percentage",
+    10: "boost_duration_minutes",
+    11: "away_duration_minutes",
+}
+TFT_BYPASS = {1: "xor_bypass_upper_temperature", 3: "xor_bypass_lower_temperature"}  # page 20
+TFT_COUNTERS = {3: "operating_time", 8: "fan_operating_time"}  # address 02 page f0
+
+
+def _duration_seconds(raw: bytes) -> int:
+    """[minute, hour, days lo, days hi, years], as in the CRC16 counters."""
+    minute, hour, days_low, days_high, years = raw
+    days = days_low | days_high << 8
+    return (((years * 365 + days) * 24 + hour) * 60 + minute) * 60
+
+
 class NovusXorParser:
     """Validate XOR frames without assigning speculative register meanings."""
 
-    def __init__(self) -> None:
+    def __init__(self, layout: str = "issue10") -> None:
+        if layout not in ("issue10", "tft"):
+            raise ValueError(f"Unknown XOR layout: {layout}")
+        self._layout = layout
         self._buffer = bytearray()
         self._lock = Lock()
         self._counts: Counter[str] = Counter()
@@ -82,6 +109,9 @@ class NovusXorParser:
             values: dict[str, NovusValue] = {}
             if old != value:
                 values.update({"xor_last_page": key, "xor_last_page_data": value})
+            if self._layout == "tft":
+                values.update(self._decode_tft_page(address, payload))
+                return values
             if address == 0x04 and payload[0] == 0x00:
                 stage = payload[1 + FAN_STAGE_OFFSET]
                 mode = payload[1 + OPERATING_MODE_OFFSET]
@@ -106,14 +136,53 @@ class NovusXorParser:
                 return {}
             if clock != self._clock:
                 self._clock = clock
+                if self._layout == "tft":
+                    return {"xor_clock": clock, "clock": clock, **self._decode_tft_clock(payload)}
                 return {"xor_clock": clock}
         return {}
+
+    @staticmethod
+    def _decode_tft_clock(payload: bytes) -> dict[str, NovusValue]:
+        """Clock bytes 8/9: mode and run flag (0 while stopped or starting)."""
+        mode, running = payload[8], payload[9]
+        if running == 1:
+            state = "running"
+        elif running == 0:
+            state = "stopped" if mode == 8 else "starting"
+        else:
+            state = "unknown"
+        return {"run_state": state, "run_state_raw": running}
+
+    @staticmethod
+    def _decode_tft_page(address: int, payload: bytes) -> dict[str, NovusValue]:
+        """Map the TFT unit's pages onto the keys the CRC16 entities use."""
+        page = payload[0]
+        values: dict[str, NovusValue] = {}
+        if address == 0x04 and page == 0x00:
+            mode = payload[TFT_MODE_BYTE]
+            values["ventilation_mode"] = TFT_MODES.get(mode, "unknown")
+            values["ventilation_mode_raw"] = mode
+            stage = payload[TFT_LAST_STAGE_BYTE]
+            values["xor_fan_stage"] = stage if stage in (1, 2, 3) else "unknown"
+            values["xor_fan_stage_raw"] = stage
+        elif address == 0x04 and page == 0x10:
+            values.update({key: payload[offset] for offset, key in TFT_SETTINGS.items()})
+        elif address == 0x04 and page == 0x20:
+            for offset, key in TFT_BYPASS.items():
+                raw = int.from_bytes(payload[offset : offset + 2], "little", signed=True)
+                values[key] = raw / 10
+        elif address == 0x02 and page == 0xF0:
+            for offset, key in TFT_COUNTERS.items():
+                values[key] = _duration_seconds(payload[offset : offset + 5])
+            values["xor_counter_tail"] = payload[13:17].hex(" ")
+        return values
 
     def diagnostics(self) -> dict:
         """Return a consistent, bounded snapshot while the reader is active."""
         with self._lock:
             return {
                 "framing": "[address][payload length][type][payload][XOR]; XOR(all bytes)=fe",
+                "layout": self._layout,
                 "valid_frames": self._frames,
                 "discarded_bytes": self._discarded,
                 "checksum_errors": self._checksum_errors,

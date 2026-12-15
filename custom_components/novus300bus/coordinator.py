@@ -23,7 +23,8 @@ from .const import (
     CONF_HARDWARE_PROFILE,
     DEFAULT_HARDWARE_PROFILE,
     HARDWARE_PROFILES,
-    PROFILE_XOR,
+    PROFILE_XOR_TFT,
+    XOR_PROFILES,
     CONF_AWAY_DURATION_MINUTES,
     CONF_BAUDRATE,
     CONF_BOOST_DURATION_MINUTES,
@@ -72,6 +73,7 @@ from .protocol import (
     build_time_frame,
     bypass_is_present,
 )
+from .realcom import TransportDecoder
 
 LOGGER = logging.getLogger(__name__)
 
@@ -129,13 +131,17 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         self._config = config
         if self.hardware_profile not in HARDWARE_PROFILES:
             raise HomeAssistantError(f"Unknown Novus hardware profile: {self.hardware_profile}")
-        self._parser = NovusXorParser() if self.read_only else NovusFrameParser(
+        self._parser = NovusXorParser(
+            layout="tft" if self.hardware_profile == PROFILE_XOR_TFT else "issue10"
+        ) if self.read_only else NovusFrameParser(
             dynamic_bus_addresses=config.get(
                 CONF_DYNAMIC_BUS_ADDRESSES, DEFAULT_DYNAMIC_BUS_ADDRESSES
             )
         )
         self._serial: serial.Serial | None = None
         self._serial_lock = threading.Lock()
+        # Set per bridge connection; decodes ZLAN/Waveshare REAL_COM if detected.
+        self._transport: TransportDecoder | None = None
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._values: dict[str, NovusValue] = {} if self.read_only else dict(KNOWN_IDENTITIES)
@@ -159,7 +165,12 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
     @property
     def read_only(self) -> bool:
         """Return whether all device writes must be blocked."""
-        return self.hardware_profile == PROFILE_XOR
+        return self.hardware_profile in XOR_PROFILES
+
+    @property
+    def xor_tft(self) -> bool:
+        """Return whether XOR values are mapped onto the regular entities."""
+        return self.hardware_profile == PROFILE_XOR_TFT
 
     @property
     def device_info(self) -> dict:
@@ -192,7 +203,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     async def async_start(self) -> None:
         """Start the serial reader thread."""
-        if not self.read_only:
+        if not self.read_only or self.xor_tft:
             await self._async_restore_counters()
         self._thread = threading.Thread(
             target=self._read_serial,
@@ -297,8 +308,12 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                     if not port.startswith("socket://"):
                         serial_port.dtr = False
                         serial_port.rts = False
+                    transport = (
+                        TransportDecoder() if port.startswith("socket://") else None
+                    )
                     with self._serial_lock:
                         self._serial = serial_port
+                        self._transport = transport
                     LOGGER.info("Connected to Novus bus at %s", serial_port.port)
                     while not self._stop_event.is_set():
                         data = serial_port.read(serial_port.in_waiting or 1)
@@ -307,6 +322,17 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                         timestamp = dt_util.utcnow().isoformat()
                         self.raw_log.append((timestamp, data.hex()))
                         self.passive_recording.feed(data, timestamp)
+                        if transport is not None:
+                            undecided = transport.realcom is None
+                            data = transport.feed(data)
+                            if undecided and transport.realcom:
+                                mac = transport.stats.mac
+                                LOGGER.info(
+                                    "Bridge uses the REAL_COM protocol (device %s); decoding it",
+                                    mac.hex(":") if mac else "unknown",
+                                )
+                            if not data:
+                                continue
                         for readings in self._parser.feed(data):
                             self.hass.loop.call_soon_threadsafe(
                                 self._async_publish, dict(readings)
@@ -318,6 +344,26 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             finally:
                 with self._serial_lock:
                     self._serial = None
+                    self._transport = None
+
+    def transport_info(self) -> dict[str, Any]:
+        """Return how the current bridge connection is framed, for diagnostics."""
+        with self._serial_lock:
+            transport, connected = self._transport, self._serial is not None
+        if transport is None:
+            return {"protocol": "serial" if connected else "disconnected"}
+        if not transport.realcom:
+            return {"protocol": "raw" if transport.realcom is False else "detecting"}
+        st = transport.stats
+        return {
+            "protocol": "realcom",
+            "device_mac": st.mac.hex(":") if st.mac else None,
+            "headers": st.headers,
+            "escaped_fa": st.escaped_fa,
+            "registrations": st.registrations,
+            "unknown_sequences": st.unknown,
+            "unknown_samples": [x.hex(" ") for x in st.unknown_samples],
+        }
 
     def _send_frame(self, frame: bytes) -> None:
         """Write one frame to the bridge connection."""
@@ -327,6 +373,14 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             if serial_port is None or not serial_port.port.startswith("socket://"):
                 raise HomeAssistantError(
                     "Writing to the Novus bus requires the socket:// bridge connection"
+                )
+            if self._transport is not None and self._transport.realcom:
+                # In REAL_COM mode the converter treats FA sequences from the network
+                # as commands (e.g. FA 10 FB ... changes the serial settings). How it
+                # expects a literal FA in written data is not verified yet.
+                raise HomeAssistantError(
+                    "Writing through a REAL_COM bridge is not supported yet; "
+                    "set the converter's transfer protocol to None to write"
                 )
             serial_port.write(frame)
 

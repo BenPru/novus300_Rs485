@@ -2,6 +2,23 @@
 
 Date-based versioning: `YEAR.MONTH.DAY`. Deutsch: [CHANGELOG.de.md](CHANGELOG.de.md)
 
+## Unreleased (fork): XOR TFT profile and REAL_COM
+
+### Highlights
+- **New hardware profile `xor_tft`** for XOR units with TFT panel (components SWZ.0015/0016, ETA.0017, ST0.0040). It maps the XOR pages onto the regular entities instead of the experimental XOR sensors:
+  - `select.novus300_ventilation_mode` (state): unit `04` page `00` byte 1; 1-3 levels, 4 boost, 5 away/minimum, 6 automatic, 8 standby
+  - `switch.novus300_power` (state, run state): clock bytes 8/9
+  - `sensor.novus300_operating_time` / `fan_operating_time`: address `02` page `f0`
+  - level percentages and boost/away minutes (page `10`) as attributes and options; bypass thresholds (page `20`) as two diagnostic sensors
+  - unit clock and clock drift
+- **Strictly read-only like `xor`:** every write raises before anything is sent; only the power switch is created (no bypass/summer switches, no fan entity). Not available on the bus: temperatures, bypass state, messages.
+- **REAL_COM:** `socket://` connections detect the ZLAN/Waveshare REAL_COM protocol from the first bytes and decode it (`FA 01 01` header, `FA 00` escape, registration packet). Writes are refused on a REAL_COM connection until the converter's handling of `FA` in sent data is verified. Diagnostics gain a `transport` section.
+
+### Notes
+- All mappings are checked against owner-labelled captures (stage 2-1-2, all 12 panel actions, standby/power-on) and the panel menus.
+- The `xor` profile (issue #10 layout) is unchanged.
+- 104 offline tests pass (HA 2026.2.3).
+
 ## 2026.11.30b1 (XOR read-only replacement)
 
 ### Highlights
