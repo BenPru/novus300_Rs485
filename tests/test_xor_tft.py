@@ -7,12 +7,12 @@ Payloads are copied from owner-labelled passive captures of a Novus 300 with TFT
 from functools import reduce
 from operator import xor
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from homeassistant.const import Platform
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.novus300bus import _platforms
+from custom_components.novus300bus import _platforms, _remove_xor_tft_noise
 from custom_components.novus300bus.select import NovusModeSelect
 from custom_components.novus300bus.sensor import NovusSensor, XOR_TFT_SENSORS
 from custom_components.novus300bus.switch import NovusPowerSwitch
@@ -152,6 +152,23 @@ class XorTftCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await setup_switches(Mock(), Mock(runtime_data=co), added)
         entities = added.call_args.args[0]
         self.assertEqual([type(e) for e in entities], [NovusPowerSwitch])
+
+    def test_per_second_sensors_are_not_created(self):
+        keys = {d.key for d in XOR_TFT_SENSORS}
+        for key in ("xor_frames_received", "xor_clock", "xor_last_page"):
+            self.assertNotIn(key, keys)
+
+    def test_per_second_sensors_are_removed_from_registry(self):
+        registry = Mock()
+        registry.async_get_entity_id.side_effect = lambda domain, _, uid: f"{domain}.{uid}"
+        with patch("custom_components.novus300bus.er.async_get", return_value=registry):
+            _remove_xor_tft_noise(Mock())
+        removed = [c.args[0] for c in registry.async_remove.call_args_list]
+        self.assertEqual(removed, [
+            "sensor.novus300bus_xor_frames_received",
+            "sensor.novus300bus_xor_clock",
+            "sensor.novus300bus_xor_last_page",
+        ])
 
     def test_entities_show_xor_values(self):
         co = tft_coordinator()

@@ -11,6 +11,8 @@ PROFILE_XOR: Final = "xor"
 PROFILE_XOR_TFT: Final = "xor_tft"
 XOR_PROFILES: Final = (PROFILE_XOR, PROFILE_XOR_TFT)
 HARDWARE_PROFILES: Final = (PROFILE_CRC16, PROFILE_XOR, PROFILE_XOR_TFT)
+# XOR sensors that change every second; the TFT profile keeps them in diagnostics only.
+XOR_TFT_DIAGNOSTICS_ONLY: Final = ("xor_frames_received", "xor_clock", "xor_last_page")
 DEFAULT_HARDWARE_PROFILE: Final = PROFILE_CRC16
 
 CONF_SERIAL_PORT: Final = "serial_port"

@@ -15,6 +15,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .const import XOR_TFT_DIAGNOSTICS_ONLY
 from .coordinator import NovusCoordinator
 from .protocol import MESSAGES
 from .xor_protocol import CAPTURE_CONFIRMED_STAGES, FAN_STAGES, OPERATING_MODES
@@ -232,7 +233,11 @@ XOR_SENSORS = (
 # XOR TFT layout: regular counters plus the bypass thresholds from page 20.
 XOR_TFT_SENSORS = (
     *(d for d in SENSORS if d.key in ("operating_time", "fan_operating_time")),
-    *(d for d in XOR_SENSORS if d.key != "xor_operating_mode"),
+    *(
+        d
+        for d in XOR_SENSORS
+        if d.key != "xor_operating_mode" and d.key not in XOR_TFT_DIAGNOSTICS_ONLY
+    ),
     NovusSensorDescription(
         "xor_bypass_upper_temperature", "Bypass upper threshold",
         SensorDeviceClass.TEMPERATURE,
