@@ -11,8 +11,14 @@ PROFILE_XOR: Final = "xor"
 PROFILE_XOR_TFT: Final = "xor_tft"
 XOR_PROFILES: Final = (PROFILE_XOR, PROFILE_XOR_TFT)
 HARDWARE_PROFILES: Final = (PROFILE_CRC16, PROFILE_XOR, PROFILE_XOR_TFT)
-# XOR sensors that change every second; the TFT profile keeps them in diagnostics only.
-XOR_TFT_DIAGNOSTICS_ONLY: Final = ("xor_frames_received", "xor_clock", "xor_last_page")
+# XOR beta sensors the TFT profile does not create (and removes from the registry):
+# the per-second ones stay in diagnostics, the stage is an attribute of the mode select.
+XOR_TFT_REMOVED_SENSORS: Final = (
+    "xor_frames_received",
+    "xor_clock",
+    "xor_last_page",
+    "xor_fan_stage",
+)
 DEFAULT_HARDWARE_PROFILE: Final = PROFILE_CRC16
 
 CONF_SERIAL_PORT: Final = "serial_port"

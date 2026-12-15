@@ -12,13 +12,14 @@ Versionierung als Datum: `JAHR.MONAT.TAG`. English: [CHANGELOG.md](CHANGELOG.md)
   - Stufenprozente und Stoß-/Abwesend-Minuten (Seite `10`) als Attribute und Optionen; Bypass-Schwellen (Seite `20`) als zwei Diagnosesensoren
   - Uhrzeit der Anlage und Uhrabweichung
 - **Ruhiger Verlauf:** die sekündlich wechselnden Sensoren (empfangene XOR-Telegramme, Busuhr, letzte XOR-Datenseite) werden in `xor_tft` nicht angelegt und aus der Entitätsregistrierung entfernt; Telegrammzähler, Uhrzeit und Uhrabweichung bleiben in der Diagnose.
+- **Kein experimenteller Stufensensor:** in `xor_tft` ist die letzte manuelle Stufe (die die Anlage bei Stoßlüftung und Standby behält) das Select-Attribut `last_manual_level`, neben `ventilation_mode` (zeigt auch Standby); der alte Stufensensor wird entfernt.
 - **Wie `xor` rein lesend:** jeder Schreibversuch bricht ab, bevor etwas gesendet wird; nur der Betriebsschalter wird angelegt (keine Bypass-/Sommerschalter, keine Lüfter-Entität). Nicht auf dem Bus vorhanden: Temperaturen, Bypass-Zustand, Meldungen.
 - **REAL_COM:** `socket://`-Verbindungen erkennen das ZLAN/Waveshare-REAL_COM-Protokoll an den ersten Bytes und dekodieren es (`FA 01 01`-Kopf, `FA 00`-Escape, Anmeldepaket). Schreiben über eine REAL_COM-Verbindung wird abgelehnt, bis geklärt ist, wie der Konverter `FA` in gesendeten Daten behandelt. Die Diagnose enthält einen Abschnitt `transport`.
 
 ### Hinweise
 - Alle Zuordnungen sind mit beschrifteten Mitschnitten des Besitzers (Stufe 2-1-2, alle 12 Bedienteil-Aktionen, Standby/Einschalten) und den Bedienteil-Menüs geprüft.
 - Das Profil `xor` (Layout aus Ticket #10) bleibt unverändert.
-- 106 Offline-Tests bestehen (HA 2026.2.3).
+- 107 Offline-Tests bestehen (HA 2026.2.3).
 
 ## 2026.11.30b1 (rein lesender XOR-Ersatz)
 

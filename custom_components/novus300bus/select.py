@@ -54,6 +54,20 @@ class NovusModeSelect(CoordinatorEntity[NovusCoordinator], SelectEntity):
             return "automatic"
         return mode if mode in self._attr_options else None
 
+    @property
+    def extra_state_attributes(self) -> dict[str, str | int] | None:
+        """XOR TFT: the last manual level, kept by the unit during boost and standby."""
+        if not self.coordinator.xor_tft:
+            return None
+        stage = self.coordinator.data.get("xor_fan_stage")
+        attributes: dict[str, str | int] = {
+            "ventilation_mode": self.coordinator.data.get("ventilation_mode", "unknown"),
+            "last_manual_level": f"level_{stage}" if stage in (1, 2, 3) else "unknown",
+        }
+        if isinstance(raw := self.coordinator.data.get("ventilation_mode_raw"), int):
+            attributes["raw_value"] = raw
+        return attributes
+
     async def async_select_option(self, option: str) -> None:
         """Request the selected mode on the bus."""
         await self.coordinator.async_set_ventilation_mode(option)

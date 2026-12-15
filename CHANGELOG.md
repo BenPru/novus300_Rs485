@@ -12,13 +12,14 @@ Date-based versioning: `YEAR.MONTH.DAY`. Deutsch: [CHANGELOG.de.md](CHANGELOG.de
   - level percentages and boost/away minutes (page `10`) as attributes and options; bypass thresholds (page `20`) as two diagnostic sensors
   - unit clock and clock drift
 - **Quiet history:** the per-second sensors (XOR frames received, bus clock, last XOR page) are not created in `xor_tft` and are removed from the entity registry; frame counts, clock and clock drift stay in the diagnostics.
+- **No experimental stage sensor:** in `xor_tft` the last manual level (kept by the unit during boost and standby) is the select attribute `last_manual_level`, next to `ventilation_mode` (which also shows standby); the old stage sensor is removed.
 - **Strictly read-only like `xor`:** every write raises before anything is sent; only the power switch is created (no bypass/summer switches, no fan entity). Not available on the bus: temperatures, bypass state, messages.
 - **REAL_COM:** `socket://` connections detect the ZLAN/Waveshare REAL_COM protocol from the first bytes and decode it (`FA 01 01` header, `FA 00` escape, registration packet). Writes are refused on a REAL_COM connection until the converter's handling of `FA` in sent data is verified. Diagnostics gain a `transport` section.
 
 ### Notes
 - All mappings are checked against owner-labelled captures (stage 2-1-2, all 12 panel actions, standby/power-on) and the panel menus.
 - The `xor` profile (issue #10 layout) is unchanged.
-- 106 offline tests pass (HA 2026.2.3).
+- 107 offline tests pass (HA 2026.2.3).
 
 ## 2026.11.30b1 (XOR read-only replacement)
 

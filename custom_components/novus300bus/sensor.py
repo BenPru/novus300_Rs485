@@ -15,7 +15,7 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import XOR_TFT_DIAGNOSTICS_ONLY
+from .const import XOR_TFT_REMOVED_SENSORS
 from .coordinator import NovusCoordinator
 from .protocol import MESSAGES
 from .xor_protocol import CAPTURE_CONFIRMED_STAGES, FAN_STAGES, OPERATING_MODES
@@ -236,7 +236,7 @@ XOR_TFT_SENSORS = (
     *(
         d
         for d in XOR_SENSORS
-        if d.key != "xor_operating_mode" and d.key not in XOR_TFT_DIAGNOSTICS_ONLY
+        if d.key != "xor_operating_mode" and d.key not in XOR_TFT_REMOVED_SENSORS
     ),
     NovusSensorDescription(
         "xor_bypass_upper_temperature", "Bypass upper threshold",
@@ -394,15 +394,6 @@ class NovusSensor(CoordinatorEntity[NovusCoordinator], SensorEntity, RestoreEnti
     @property
     def extra_state_attributes(self) -> dict[str, float | int | str]:
         """Expose the message details and observed status changes."""
-        if self._description.key == "xor_fan_stage" and self.coordinator.xor_tft:
-            raw = self.coordinator.data.get("xor_fan_stage_raw")
-            attributes = {
-                "source": "04:00 byte 8 (page byte = 0)",
-                "interpretation": "Last manual stage; the current mode is the ventilation mode select",
-            }
-            if isinstance(raw, int):
-                attributes["raw_value"] = raw
-            return attributes
         if self._description.key == "xor_fan_stage":
             raw = self.coordinator.data.get("xor_fan_stage_raw")
             mode = self.coordinator.data.get("xor_operating_mode")

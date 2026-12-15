@@ -155,7 +155,7 @@ class XorTftCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
     def test_per_second_sensors_are_not_created(self):
         keys = {d.key for d in XOR_TFT_SENSORS}
-        for key in ("xor_frames_received", "xor_clock", "xor_last_page"):
+        for key in ("xor_frames_received", "xor_clock", "xor_last_page", "xor_fan_stage"):
             self.assertNotIn(key, keys)
 
     def test_per_second_sensors_are_removed_from_registry(self):
@@ -168,20 +168,34 @@ class XorTftCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "sensor.novus300bus_xor_frames_received",
             "sensor.novus300bus_xor_clock",
             "sensor.novus300bus_xor_last_page",
+            "sensor.novus300bus_xor_fan_stage",
         ])
+
+    def test_select_shows_standby_and_last_level(self):
+        co = tft_coordinator()
+        co.data = decode(UNIT_P00_STANDBY + clock(8, 0))
+        co._values = dict(co.data)
+        select = NovusModeSelect(co)
+        self.assertIsNone(select.current_option)  # standby is not a selectable option
+        self.assertEqual(select.extra_state_attributes["ventilation_mode"], "standby")
+        self.assertEqual(select.extra_state_attributes["last_manual_level"], "level_1")
+        self.assertEqual(select.extra_state_attributes["raw_value"], 8)
+        crc = coordinator({"ventilation_mode": "level_1"})
+        self.assertIsNone(NovusModeSelect(crc).extra_state_attributes)
 
     def test_entities_show_xor_values(self):
         co = tft_coordinator()
         co.data = decode(UNIT_P00_STAGE_2 + UNIT_P10 + COUNTERS + clock(2, 1))
         co._values = dict(co.data)
-        self.assertEqual(NovusModeSelect(co).current_option, "level_2")
+        select = NovusModeSelect(co)
+        self.assertEqual(select.current_option, "level_2")
+        self.assertEqual(select.extra_state_attributes["last_manual_level"], "level_2")
         power = NovusPowerSwitch(co)
         self.assertTrue(power.is_on)
         self.assertEqual(power.extra_state_attributes["config_fan_level_2_percentage"], 55)
         sensors = {d.key: NovusSensor(co, d) for d in XOR_TFT_SENSORS}
         self.assertNotIn("supply_air_temperature", sensors)
         self.assertEqual(sensors["operating_time"].native_value, round(duration(13, 171, 18, 56) / 3600, 2))
-        self.assertEqual(sensors["xor_fan_stage"].native_value, 2)
 
 
 if __name__ == "__main__":

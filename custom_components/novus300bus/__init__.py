@@ -13,7 +13,7 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN, XOR_TFT_DIAGNOSTICS_ONLY
+from .const import DOMAIN, XOR_TFT_REMOVED_SENSORS
 from .coordinator import NovusCoordinator
 
 SUB_DEVICES = (
@@ -134,9 +134,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 def _remove_xor_tft_noise(hass: HomeAssistant) -> None:
-    """Drop per-second XOR sensors; the TFT profile shows them in diagnostics only."""
+    """Drop XOR beta sensors the TFT profile replaces (diagnostics, mode select)."""
     registry = er.async_get(hass)
-    for key in XOR_TFT_DIAGNOSTICS_ONLY:
+    for key in XOR_TFT_REMOVED_SENSORS:
         if entity_id := registry.async_get_entity_id("sensor", DOMAIN, f"novus300bus_{key}"):
             registry.async_remove(entity_id)
 
