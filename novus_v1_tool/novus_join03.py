@@ -13,7 +13,7 @@ Without --send nothing is transmitted (dry run): the script shows what it would 
 how fast it would react. With --send it really answers on the bus. A dry run is a passive
 recording, so it also serves to watch for writes by other devices (e.g. a natural boost expiry).
 
-What is logged besides the join (see novus_panel_settings_reference.md):
+What is logged besides the join (see docs/novus_panel_settings_reference.md):
   - write requests: any poll reply with the 0x80 flag (panel 82/92, fan slave 84 ...), the
     page its grant will name ((flag & 0x78) << 1; sender = flag & 0x07), the grant itself (page, length), and the
     data frame the granted device sends next;
@@ -70,6 +70,7 @@ to test candidate replies, e.g. --poll-reply '07 01 00' (module style, like the 
 Logs: <out>.log (all received chunks, novus_timing.py format), <out>.txt (events) and
 <out>.pages (every page sent to a joined address, plus first sight and changes of all other
 pages: time, destination, page, data). Default <out> is join<addrs>_<send|dry>_<YYYYmmdd-HHMMSS>;
+a bare name (no folder) is written to captures/ next to this script;
 the script refuses to overwrite existing logs. Replay writes files only with --out.
 Events and a once-per-second bus status line are printed live to stderr.
 """
@@ -77,6 +78,7 @@ Events and a once-per-second bus status line are printed live to stderr.
 from __future__ import annotations
 
 import argparse
+import os
 import datetime
 import json
 import signal
@@ -476,11 +478,24 @@ def parse_addrs(ap: argparse.ArgumentParser, text: str) -> list[int]:
     return addrs
 
 
+CAPTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "captures")
+
+
+def out_path(out: str) -> str:
+    """A bare log name (no folder) goes to captures/ next to this script."""
+    if os.path.dirname(out):
+        return out
+    os.makedirs(CAPTURES, exist_ok=True)
+    return os.path.join(CAPTURES, out)
+
+
 def open_outputs(out: str):
     return open(out + ".log", "xb"), open(out + ".txt", "x"), open(out + ".pages", "x")
 
 
 def replay(args, addrs: list[int]) -> None:
+    if args.out:
+        args.out = out_path(args.out)
     ev = open(args.out + ".txt", "x") if args.out else None
     pages = open(args.out + ".pages", "x") if args.out else None
     clock = {"now": 0.0}
@@ -522,6 +537,7 @@ def live(args, addrs: list[int]) -> None:
     def now_ms() -> float:
         return (time.perf_counter() - t0) * 1000
 
+    args.out = out_path(args.out)
     rawlog, ev, pages = open_outputs(args.out)
     with socket.create_connection((args.host, args.port), timeout=5) as sock, rawlog, ev, pages:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
@@ -617,6 +633,8 @@ def main() -> None:
             ap.error(f"--poll-reply: first byte must be the address {addrs[0]:02x} with no flags "
                      "(0x80 would request a write, bits 3-6 a page)")
         args.poll_reply_bytes = pr
+    if args.replay and not os.path.exists(args.replay) and os.path.exists(os.path.join(CAPTURES, args.replay)):
+        args.replay = os.path.join(CAPTURES, args.replay)  # bare name of a file in captures/
     if args.replay:
         if args.send:
             ap.error("--send cannot be combined with --replay")

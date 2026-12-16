@@ -1,7 +1,7 @@
 """Streaming decoder for the ZLAN / Waveshare REAL_COM protocol (device -> network).
 
 Standard library only, no Home Assistant imports. The same file is used by the
-capture scripts in the repository root (novus_realcom.py), so keep both copies equal.
+capture scripts in novus_v1_tool/ (novus_v1_tool/novus_realcom.py), so keep both copies equal.
 
 Observed on a Waveshare RS485 TO POE ETH (B), firmware V1.523, Transfer Protocol =
 REAL_COM, TCP server (captured 2026-12-15):

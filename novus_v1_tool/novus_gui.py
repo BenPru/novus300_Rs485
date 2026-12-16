@@ -2,12 +2,13 @@
 """Browser GUI for the Novus 300 XOR bus tests (NiceGUI). Uses the bus logic of novus_join03.py.
 
 Start (from the project folder, with the local venv):
+    cd novus_v1_tool
     python3 -m venv .venv && .venv/bin/pip install nicegui      # once
     .venv/bin/python novus_gui.py            # opens http://localhost:8085
 
 What it does:
   - connects to the RS-485 converter (TCP, Transfer Protocol = None) and logs like novus_join03.py
-    (<out>.log raw chunks, <out>.txt events, <out>.pages);
+    (<out>.log raw chunks, <out>.txt events, <out>.pages; a bare name goes to captures/);
   - shows clock, mode/run, fault code, polls per second per address and the 16 panel records,
     collected from every page on the bus (02 and 01 = record numbering, 03/07 page = record + 60,
     06 + 70, 05 + 80, 04 p00-p50 = records 20-70); bytes that changed in the last 30 s are red;
@@ -30,7 +31,7 @@ import time
 
 from nicegui import ui
 
-from novus_join03 import RECORD, Session, fault_text, mask_addresses
+from novus_join03 import RECORD, Session, fault_text, mask_addresses, out_path
 
 # page -> record: record = (page + K[dest]) & 0xff
 RECORD_OFFSET = {0x01: 0x00, 0x02: 0x00, 0x03: 0xA0, 0x07: 0xA0, 0x06: 0x90, 0x05: 0x80, 0x04: 0x20}
@@ -128,6 +129,7 @@ class Engine:
 
     def _run(self, host: str, port: int, accessory: bool, poll_reply: bytes | None, out: str) -> None:
         self.t0 = time.perf_counter()
+        out = out_path(out)
         try:
             rawlog, self._ev, pages = open(out + ".log", "xb"), open(out + ".txt", "x"), open(out + ".pages", "x")
         except OSError as e:
