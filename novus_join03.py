@@ -50,6 +50,19 @@ Procedure (Waveshare: Transfer Protocol = None, Max Interval 2 ms):
        retries its pages without an ack and stalls (fan modules no longer polled, error 093).
     4. After the mains reset, dry run again and check that 04:01 and 05:01 are polled.
 
+Accessory ack mode (--ack-only, only for 06 = Heizregister or 07 = EWT-Klappe, one address):
+the script sends ONLY page acks (01 00 0f f0) for pages to that address. Polls to it are logged
+("NOT answered") but never answered, so it does not join via the scan. Purpose: once the
+accessory is ticked in Setup, the master sends its config page there (07: record a0, 06: record
+90); an ack should stop the communication fault (code 97 / 96). The question is whether the
+master then polls the address regularly (a poll slot = a way to request writes later).
+    1. Start:  python3 novus_join03.py 192.168.178.15 4196 --send --addr 07 --ack-only --out ack07
+    2. At the panel: Setup -> tick EWT-Klappe, save. Watch for "page 00 to 07 -> ack", polls to
+       07, and "fault code". Leave it a few minutes.
+    3. If a fault code appears or 04/05 stop being polled: untick EWT-Klappe (clears it at once).
+    4. End: FIRST untick EWT-Klappe at the panel, THEN Ctrl+C. Afterwards mains reset and a dry
+       run check as above, in case the master kept 07 registered.
+
 Logs: <out>.log (all received chunks, novus_timing.py format), <out>.txt (events) and
 <out>.pages (every page sent to a joined address, plus first sight and changes of all other
 pages: time, destination, page, data). Default <out> is join<addrs>_<send|dry>_<YYYYmmdd-HHMMSS>;
@@ -198,9 +211,10 @@ class PageTracker:
 class Session:
     """The bus logic, shared by live mode and --replay."""
 
-    def __init__(self, addrs: list[int], send: bool, event, pages_out=None) -> None:
+    def __init__(self, addrs: list[int], send: bool, event, pages_out=None, ack_only: bool = False) -> None:
         self.mine = {a: build(0x01, 0x02, bytes((a, 0x10))) for a in addrs}  # poll replies
         self.addrs = addrs
+        self.ack_only = ack_only  # answer pages only, never polls (accessory ack mode)
         self.send = send
         self.event = event
         self.pages_out = pages_out
@@ -324,6 +338,10 @@ class Session:
         dest, _, kind = frame[:3]
         d = f"{dest:02x}"
         n = self.polls_of(dest)
+        if kind == 0x01 and self.ack_only:
+            if n <= 6 or n % 50 == 0:
+                self.event(f"poll {d} #{n}: NOT answered (--ack-only)")
+            return None
         if kind == 0x01:
             reply = self.mine[dest]
             label = f"poll {d} -> reply {reply.hex(' ')}"
@@ -339,7 +357,7 @@ class Session:
                        + ("  <-- GRANT although we never requested one" if kind == 0x03 else ""))
             return None
         if kind == 0x04 or n <= 6 or n % 50 == 0:
-            label += f"  (poll #{n})"
+            label += f"  (page #{self.pages_by[dest]})" if self.ack_only else f"  (poll #{n})"
             return reply, label
         return reply, ""
 
@@ -421,7 +439,7 @@ def replay(args, addrs: list[int]) -> None:
         if ev:
             ev.write(line + "\n")
 
-    session = Session(addrs, False, event, pages)
+    session = Session(addrs, False, event, pages, args.ack_only)
     event(f"replay of {args.replay} as {','.join(f'{a:02x}' for a in addrs)} (nothing is sent)")
     next_tick = 1000.0
     for t, data in read_recording(args.replay):
@@ -463,8 +481,9 @@ def live(args, addrs: list[int]) -> None:
             ev.write(line + "\n")
             ev.flush()
 
-        session = Session(addrs, args.send, event, pages)
-        event(f"connected as {me}, mode {'SEND' if args.send else 'DRY RUN (nothing is sent)'}; "
+        session = Session(addrs, args.send, event, pages, args.ack_only)
+        event(f"connected as {me}, mode {'SEND' if args.send else 'DRY RUN (nothing is sent)'}"
+              f"{', ACK-ONLY (page acks only, polls never answered)' if args.ack_only else ''}; "
               f"do standby -> on at the panel now")
         last_status = 0.0
         first = True
@@ -508,6 +527,8 @@ def main() -> None:
     ap.add_argument("host", nargs="?")
     ap.add_argument("port", type=int, nargs="?")
     ap.add_argument("--send", action="store_true", help="really answer on the bus (default: dry run)")
+    ap.add_argument("--ack-only", action="store_true",
+                    help="accessory ack mode: only ack pages to --addr 06 or 07, never answer polls")
     ap.add_argument("--seconds", type=float, default=None,
                     help="stop after this many seconds (default: run until Ctrl+C)")
     ap.add_argument("--addr", default="03",
@@ -522,6 +543,8 @@ def main() -> None:
     if args.send and blocked:
         ap.error("--send refuses " + " ".join(f"{a:02x}" for a in blocked) + ": 12-17 are a second device "
                  "group; answering there stalled the master (defroster fault). Dry run or --replay only.")
+    if args.ack_only and (len(addrs) != 1 or addrs[0] not in (0x06, 0x07)):
+        ap.error("--ack-only needs exactly one accessory address: --addr 07 (EWT-Klappe) or 06 (Heizregister)")
     if args.replay:
         if args.send:
             ap.error("--send cannot be combined with --replay")
