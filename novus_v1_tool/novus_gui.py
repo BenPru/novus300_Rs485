@@ -251,7 +251,7 @@ def main_page() -> None:
         ui.label("Mode (record 00, as 07, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
-            also_fan = ui.checkbox("also record 20 (switch fans at once)", value=True)
+            also_fan = ui.checkbox("also record 20 (switch fans at once; not for 0/8)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
         ui.label("Seen from the panel: 1, 2, 4, 8 and 0 (on from standby). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
@@ -321,7 +321,9 @@ def main_page() -> None:
         mode = mode_sel.value
         data = mode_record(s.clock_payload, mode)
         rec20 = engine.records.get(0x20)
-        fan = mode_fan_record(rec20["data"], mode) if (rec20 and also_fan.value) else None
+        # Standby (8) and on (0) start/stop sequences run in the master (on: scan, dumps, fans ~7 s later),
+        # so record 00 only; record 20 would set the fan slave directly and might skip them.
+        fan = mode_fan_record(rec20["data"], mode) if (rec20 and also_fan.value and 1 <= mode <= 6) else None
         req_page = 0x60  # record 00 in 07's numbering
         flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
         with ui.dialog() as dlg, ui.card():
