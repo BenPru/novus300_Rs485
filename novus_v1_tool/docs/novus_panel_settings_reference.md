@@ -482,6 +482,10 @@ Idea: the power-on scan polls `07` even with EWT-Klappe unticked (3 fast polls, 
 - What does work: with EWT-Klappe **ticked**, every power-on waits for `07` and grants its writes (see "Writing at power-on"). Keep it ticked and keep a responder running. After a stall (fault 97), a mains cycle with the responder running should bring the unit back (verified from standby in `-182954`, not yet from fault 97). Only the initial tick needs the panel.
 - `07` was registered (mask `b6`) by this test. Keep answering until the next mains reset.
 
+### Planned: `03` with another type byte (not yet tested)
+
+Both `03` joins answered the scan with the panel-style reply `03 10` and got no poll after the scan. Poll-reply byte 2 looks like a device type (`10` panel, `06` fan slave, `01` defroster/accessory). The GUI card "03 type test" answers `03` with `03 01 00` or `03 06 08` from the next scan on (standby → on at the panel is enough) and acks its pages. If the master then polls `03` regularly, `03` would have a write slot without any panel setting. Expected: no change, since even `07` gets regular polls only once ticked. `03` is registered from its first answer: keep answering until a mains reset.
+
 ## Comparison with the LED unit from issue #10
 
 Source: the passive recordings attached to [BenPru/novus300_Rs485#10](https://github.com/BenPru/novus300_Rs485/issues/10). That unit is a first-generation Novus 300 with an LED panel, a fan slave `04`, no `05`, and the same XOR framing. The files used are `fan.stages.json`, `boost-extract-supply.json`, `XOR.write.json`, `boost.json` and `boost-expiry-stage2.json`, recorded 26.11.–05.12.2026.

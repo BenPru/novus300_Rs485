@@ -271,6 +271,9 @@ class Session:
         self.pause_until = 0.0  # test: answer nothing (polls, pages, grants) until this time (ms)
         self.pause_missed = 0
         self.power_on_mode: int | None = None  # armed: wake with mode 0 at power-on, then set this stage (0 = none)
+        self.t03_reply: bytes | None = None  # test: answer 03 (scan polls and later) with this poll-reply payload
+        self.t03_joined = False  # 03 answered once: keep answering/acking until the next mains reset
+        self.t03_last_poll = None
         self.power_on_tick = False  # armed: tick EWT-Klappe (record a0) from a power-on scan poll to us
         self.after_on_stage: int | None = None  # stage to set once the clock shows run 1 after the power-on wake
         self.after_silence = False
@@ -405,6 +408,11 @@ class Session:
             self.stats[f"{dest:02x}:{kind:02x}"] += 1
             if self.frame_hook:
                 self.frame_hook(frame, now)
+            if dest == 0x03 and self.t03_reply is not None and dest not in self.mine:
+                reply = self.frame_03(frame, now)
+                if reply:
+                    replies.append(reply)
+                continue
             if dest in self.mine:
                 reply = self.mine_frame(frame, now)
                 if reply:
@@ -476,6 +484,40 @@ class Session:
             diff = " ".join(f"{i + 1}:{a:02x}>{b:02x}" for i, (a, b) in enumerate(zip(old, data)) if a != b)
             self.event(f"page {page:02x} to {dest:02x} changed: {diff}")
             self.log_page(now, dest, page, data, "  # changed")
+
+    def arm_03(self, payload: bytes | None) -> None:
+        """Test: answer 03 with `payload` (e.g. 03 01 00) from its next (scan) poll on. Once answered,
+        03 is registered with the master and must keep answering until the next mains reset."""
+        if payload is None and self.t03_joined:
+            raise ValueError("03 has answered already: it must keep answering until the next mains reset")
+        if payload is not None and (len(payload) not in (2, 3) or payload[0] != 0x03):
+            raise ValueError("03 reply: 2 or 3 bytes, first byte 03")
+        self.t03_reply = payload
+        self.event(f"03 type test {'ARMED: reply ' + payload.hex(' ') if payload else 'disarmed'}")
+
+    def frame_03(self, frame: bytes, now: float) -> tuple[bytes, str] | None:
+        kind = frame[2]
+        if kind == 0x01:
+            n = self.polls_of(0x03)
+            gap = None if self.t03_last_poll is None else now - self.t03_last_poll
+            self.t03_last_poll = now
+            if not self.t03_joined:
+                self.event(f"03 TEST: poll 03 answered with {self.t03_reply.hex(' ')} - 03 now registered, "
+                           "keep the tool running until the next mains reset")
+            elif gap is not None and gap > 500 and (n <= 20 or n % 100 == 0):
+                self.event(f"03 TEST: poll 03 #{n} {gap / 1000:.1f} s after the last one - "
+                           "03 IS POLLED AFTER THE SCAN")
+            self.t03_joined = True
+            reply = build(0x01, 0x02, self.t03_reply)
+            return reply, (f"poll 03 -> reply {reply.hex(' ')}  (poll #{n})" if n <= 6 or n % 100 == 0 else "")
+        if kind == 0x04:
+            page, data = frame[3], frame[4:-1]
+            self.pages_by[0x03] += 1
+            self.tracker.store(0x03, page, data)
+            self.log_page(now, 0x03, page, data)
+            return PAGE_ACK, f"page {page:02x} to 03 -> ack 01 00 0f f0  [{frame[3:-1].hex(' ')}]  (page #{self.pages_by[0x03]})"
+        self.event(f"03 TEST: UNEXPECTED frame to 03, not answered: {frame.hex(' ')}")
+        return None
 
     def mine_frame(self, frame: bytes, now: float) -> tuple[bytes, str] | None:
         dest, _, kind = frame[:3]

@@ -217,7 +217,8 @@ def main_page() -> None:
         send_sw = ui.switch("Send (really answer on the bus)", value=engine.send)
 
     def polled_07() -> bool:
-        return engine.connected and engine.rates.get("07", 0) > 0
+        return engine.connected and (engine.rates.get("07", 0) > 0
+                                     or bool(engine.session and engine.session.t03_joined))
 
     def toggle_connect() -> None:
         if engine.connected:
@@ -225,7 +226,11 @@ def main_page() -> None:
                 engine.stop()
                 return
             with ui.dialog() as dlg, ui.card():
-                ui.label("07 is still being polled").classes("font-bold text-red-700")
+                ui.label("07 is still being polled" + (" / 03 is registered (03 test)" if engine.session.t03_joined
+                                                       else "")).classes("font-bold text-red-700")
+                if engine.session.t03_joined:
+                    ui.label("03 test: after disconnecting, do a mains reset (30 s off) right away, "
+                             "then check that 04/05 are polled again.")
                 ui.label("If the tool stops answering now, the master stalls: fault 97 (EWT-Klappe), "
                          "04/05 no longer polled. Leave the bus first (or untick EWT-Klappe on the panel) "
                          "and wait until 07 shows 0 polls/s.")
@@ -310,6 +315,34 @@ def main_page() -> None:
                  "Answering the scan joins 07 even without a grant: keep the tool running (it acks 07's pages) "
                  "until the next mains reset. Needs Send on; can be combined with the power-on mode.").classes("text-xs")
         ui.label("Written from 07 and confirmed: 1-6 and 8; 0 = on (only from standby/off). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
+
+    with ui.card().classes("w-full"):
+        ui.label("03 type test: does another type byte give 03 a regular poll slot?").classes("font-bold")
+        with ui.row().classes("items-end"):
+            t03_in = ui.select({"03 01 00": "03 01 00 (accessory/defroster style)", "03 06 08": "03 06 08 (fan-slave style)",
+                                "03 10": "03 10 (panel style, as in the 03 joins)"}, value="03 01 00",
+                               label="03 poll reply").classes("w-80")
+            t03_sw = ui.switch("armed")
+
+            def set_t03(e) -> None:
+                s = engine.session
+                if not s:
+                    ui.notify("Connect first", type="negative")
+                    t03_sw.value = False
+                    return
+                want = bytes.fromhex(t03_in.value) if e.value else None
+                if want == s.t03_reply:
+                    return
+                try:
+                    s.arm_03(want)
+                except ValueError as err:
+                    ui.notify(str(err), type="negative")
+                    t03_sw.value = True
+            t03_sw.on_value_change(set_t03)
+        ui.label("Armed: every poll to 03 is answered with this reply (the next scan: standby -> on on the panel, "
+                 "or mains on), and its pages are acked. Watch polls/s for 03 after the scan and the log for "
+                 "'03 IS POLLED AFTER THE SCAN'. Once 03 has answered it is registered: keep the tool running "
+                 "until a mains reset (else Fehler 093). Needs Send on.").classes("text-xs")
 
     with ui.card().classes("w-full"):
         ui.label("Write one record (as 07, to the master 01)").classes("font-bold")
@@ -537,6 +570,8 @@ def main_page() -> None:
                            f"fault {fault_text(fault)}   send {'ON' if engine.send else 'off'}")
             rates.text = "polls/s: " + "  ".join(f"{a}={n}" for a, n in sorted(engine.rates.items()))
             job = s.write_job
+            if t03_sw.value and s.t03_reply is None:
+                t03_sw.value = False  # new session
             if tick_sw.value and not s.power_on_tick:
                 tick_sw.value = False  # fired (or new session)
             if arm_sw.value and s.power_on_mode is None:
