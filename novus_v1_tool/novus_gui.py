@@ -119,9 +119,11 @@ class Engine:
                         changed[i] = now
             self.records[rec] = dict(data=bytes(data), t=now, src=f"{dest:02x}:p{page:02x}", changed=changed)
 
-    def start(self, host: str, port: int, accessory: bool, poll_reply: bytes | None, out: str) -> None:
+    def start(self, host: str, port: int, accessory: bool, poll_reply: bytes | None, out: str,
+              resume: bool = False) -> None:
         self.stop_flag = False
         self.out = out
+        self.resume = resume
         self.thread = threading.Thread(target=self._run, args=(host, port, accessory, poll_reply, out), daemon=True)
         self.thread.start()
 
@@ -142,11 +144,13 @@ class Engine:
                 sock.settimeout(0.2)
                 addrs = [0x07] if accessory else []
                 self.session = Session(addrs, False, self.event, pages, ack_only=accessory,
-                                       poll_reply=poll_reply if accessory else None)
+                                       poll_reply=poll_reply if accessory else None,
+                                       resume=accessory and self.resume)
                 self.session.frame_hook = self.on_frame
                 self.connected = True
                 self.event(f"connected to {host}:{port}, accessory 07: "
-                           f"{'on, reply ' + poll_reply.hex(' ') if accessory and poll_reply else 'off'}, "
+                           f"{'on, reply ' + poll_reply.hex(' ') if accessory and poll_reply else 'off'}"
+                           f"{', RESUME (answering polls at once)' if accessory and self.resume else ''}, "
                            f"logging to {out}.*")
                 last_tick = 0.0
                 while not self.stop_flag:
@@ -202,6 +206,9 @@ def main_page() -> None:
         port = ui.number("Port", value=4196, format="%d").classes("w-24")
         accessory = ui.switch("Accessory 07 (EWT-Klappe)", value=True)
         reply = ui.input("Poll reply", value="07 01 00").classes("w-28")
+        resume = ui.checkbox("Resume (07 still ticked)", value=False).tooltip(
+            "After a restart of this tool while EWT-Klappe is ticked: answer polls at once instead of "
+            "waiting for the master's pages. Must be back within ~10 s, else fault 97.")
         out = ui.input("Log name", value="gui_" + time.strftime("%Y%m%d-%H%M%S")).classes("w-56")
         connect_btn = ui.button("Connect")
         ui.button("Leave bus (untick EWT) ...", on_click=lambda: confirm_leave())
@@ -234,7 +241,7 @@ def main_page() -> None:
         if pr is not None and (len(pr) not in (2, 3) or pr[0] != 0x07):
             ui.notify("Poll reply: 2 or 3 bytes, first byte 07", type="negative")
             return
-        engine.start(host.value, int(port.value), accessory.value, pr, out.value)
+        engine.start(host.value, int(port.value), accessory.value, pr, out.value, resume.value)
 
     def set_send(e) -> None:
         engine.send = e.value
@@ -246,6 +253,14 @@ def main_page() -> None:
     status = ui.label().classes("font-mono")
     rates = ui.label().classes("font-mono")
     records_html = ui.html("").classes("font-mono text-sm")
+
+    with ui.card().classes("w-full"):
+        ui.label("Restart test: stop answering for a while (as if the host restarted)").classes("font-bold")
+        with ui.row().classes("items-end"):
+            pause_s = ui.number("Seconds", value=3, min=0.5, max=30, step=0.5).classes("w-24")
+            ui.button("Pause answering ...", on_click=lambda: confirm_pause()).props("color=red")
+        ui.label("ack07: 11 unanswered polls (~10 s at 1/s) gave fault 97, and the master then stopped polling 07. "
+                 "If a fault appears: untick EWT-Klappe on the panel.").classes("text-xs")
 
     with ui.card().classes("w-full"):
         ui.label("Mode (record 00, as 07, to the master 01)").classes("font-bold")
@@ -288,6 +303,24 @@ def main_page() -> None:
             ui.notify("A write is still in progress", type="warning")
             return None
         return s
+
+    def confirm_pause() -> None:
+        s = write_checks()
+        if not s:
+            return
+        sec = float(pause_s.value or 0)
+        if not 0 < sec <= 30:
+            ui.notify("Seconds: 0.5 to 30", type="negative")
+            return
+        with dialogs, ui.dialog() as dlg, ui.card():
+            ui.label(f"Stop answering for {sec:g} s").classes("font-bold")
+            ui.label("No poll replies and no page acks from 07 during the pause. Watch the fault code and "
+                     "whether 07 is still polled afterwards. If fault 97 appears: untick EWT-Klappe on the panel "
+                     "(clears it at once).")
+            with ui.row():
+                ui.button("Pause", on_click=lambda: (s.pause(sec, engine.now_ms()), dlg.close())).props("color=red")
+                ui.button("Cancel", on_click=dlg.close)
+        dlg.open()
 
     def confirm_leave() -> None:
         s = write_checks()

@@ -249,7 +249,10 @@ class Session:
     """The bus logic, shared by live mode and --replay."""
 
     def __init__(self, addrs: list[int], send: bool, event, pages_out=None, ack_only: bool = False,
-                 poll_reply: bytes | None = None) -> None:
+                 poll_reply: bytes | None = None, resume: bool = False) -> None:
+        self.resume = resume  # accessory already ticked (host restart): answer polls without waiting for pages
+        self.pause_until = 0.0  # test: answer nothing (polls, pages, grants) until this time (ms)
+        self.pause_missed = 0
         self.mine = {a: build(0x01, 0x02, bytes((a, 0x10))) for a in addrs}  # poll replies
         if poll_reply is not None:  # --poll-reply: custom reply payload for the single ack-only address
             self.mine = {addrs[0]: build(0x01, 0x02, poll_reply)}
@@ -303,6 +306,11 @@ class Session:
         self.write_job = job
         self.event(f"WRITE queued: as {writer:02x}, request page {req_page:02x}, then page {data_page:02x} "
                    f"to {dest:02x}: {data.hex(' ')}")
+
+    def pause(self, seconds: float, now: float) -> None:
+        """Test the master's tolerance: answer nothing for `seconds`, as if the host were restarting."""
+        self.pause_until, self.pause_missed = now + seconds * 1000, 0
+        self.event(f"PAUSE: not answering for {seconds:g} s")
 
     def _drop_queue(self) -> None:
         if self.write_queue:
@@ -416,11 +424,17 @@ class Session:
         dest, _, kind = frame[:3]
         d = f"{dest:02x}"
         n = self.polls_of(dest)
+        if self.pause_until:
+            if now < self.pause_until:
+                self.pause_missed += kind == 0x01
+                return None
+            self.event(f"PAUSE ended: {self.pause_missed} polls to us not answered; answering again")
+            self.pause_until = 0.0
         if kind == 0x01 and self.ack_only and self.poll_reply is None:
             if n <= 6 or n % 50 == 0:
                 self.event(f"poll {d} #{n}: NOT answered (--ack-only)")
             return None
-        if kind == 0x01 and self.ack_only and self.pages_by[dest] == 0:
+        if kind == 0x01 and self.ack_only and self.pages_by[dest] == 0 and not self.resume:
             # Accessory mode: answer polls only after the master has sent us pages (EWT ticked).
             # Otherwise a power-on scan poll would join us the scan way (stale registration).
             if n <= 6 or n % 50 == 0:
@@ -558,7 +572,7 @@ def replay(args, addrs: list[int]) -> None:
         if ev:
             ev.write(line + "\n")
 
-    session = Session(addrs, False, event, pages, args.ack_only, args.poll_reply_bytes)
+    session = Session(addrs, False, event, pages, args.ack_only, args.poll_reply_bytes, args.resume)
     event(f"replay of {args.replay} as {','.join(f'{a:02x}' for a in addrs)} (nothing is sent)")
     next_tick = 1000.0
     for t, data in read_recording(args.replay):
@@ -601,7 +615,7 @@ def live(args, addrs: list[int]) -> None:
             ev.write(line + "\n")
             ev.flush()
 
-        session = Session(addrs, args.send, event, pages, args.ack_only, args.poll_reply_bytes)
+        session = Session(addrs, args.send, event, pages, args.ack_only, args.poll_reply_bytes, args.resume)
         mode_extra = ""
         if args.ack_only:
             mode_extra = (f", ACK-ONLY + poll reply {session.mine[addrs[0]].hex(' ')}" if args.poll_reply_bytes
@@ -656,6 +670,9 @@ def main() -> None:
     ap.add_argument("--poll-reply", metavar="HEX",
                     help="with --ack-only: also answer polls with this reply payload, 2 or 3 bytes, first "
                          "byte = the address without flags, e.g. '07 01 00' (sent as 01 03 02 07 01 00 xx)")
+    ap.add_argument("--resume", action="store_true",
+                    help="with --poll-reply: the accessory is already ticked (restart of this tool), answer "
+                         "polls at once instead of waiting for the master's pages")
     ap.add_argument("--seconds", type=float, default=None,
                     help="stop after this many seconds (default: run until Ctrl+C)")
     ap.add_argument("--addr", default="03",
@@ -672,6 +689,8 @@ def main() -> None:
                  "group; answering there stalled the master (defroster fault). Dry run or --replay only.")
     if args.ack_only and (len(addrs) != 1 or addrs[0] not in (0x06, 0x07)):
         ap.error("--ack-only needs exactly one accessory address: --addr 07 (EWT-Klappe) or 06 (Heizregister)")
+    if args.resume and args.poll_reply is None:
+        ap.error("--resume only works together with --ack-only --poll-reply")
     args.poll_reply_bytes = None
     if args.poll_reply is not None:
         if not args.ack_only:
