@@ -360,6 +360,7 @@ Mode 2 (stage 2) written as `07`; the fans changed to stage 2 after a while, wit
 
 - The master accepts a record-00 write from `07`, but passes only the last stage to the fan slave. The running mode (fan p00 byte 1) is set only when **the panel** writes record 00, as in all earlier panel writes (fan slave changed within 40 ms).
 - The panel picked the new mode up from the forwarded record and wrote it back about 100 s later by itself. Unknown whether this delay is a fixed panel cycle.
+- Comparison from the panel in the same session: stage 1 at 542.08 s and stage 2 at 597.89 s, each `04:04 p00` bytes 1 **and** 8 changed 37 ms later, fans react at once (watt meter). The fans followed our write too (stage 2 from 250 s), the watt meter only lagged.
 - Faster candidate: write **record 20** (fan p00 copy, bytes 1 and 8 = mode) to the master. The filter reset shows that a record-20 write from the panel reaches the fan slave directly. Not tried yet.
 
 
