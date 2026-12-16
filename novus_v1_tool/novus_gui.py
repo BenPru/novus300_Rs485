@@ -17,6 +17,9 @@ What it does:
   - one write at a time from 07: request page (07's numbering = record + 60) in the poll reply,
     on the grant send the 16 bytes to the master 01 as page = record.
 
+Experiments that failed on the unit (unsolicited data, EWT tick from the power-on scan, the 03
+type test) are hidden; show them with NOVUS_GUI_DEBUG=1 or --debug.
+
 Nothing is sent unless "Send" is switched on. Writes additionally need a confirmation.
 Safety: tick EWT-Klappe only while 07 is answering; untick it BEFORE disconnecting. After a test
 with Send on: mains reset, then a dry check that 04/05 are polled (see novus_join03.py).
@@ -27,10 +30,20 @@ from __future__ import annotations
 import collections
 import os
 import socket
+import sys
 import threading
 import time
 
 from nicegui import ui
+
+DEBUG = os.environ.get("NOVUS_GUI_DEBUG") not in (None, "", "0") or "--debug" in sys.argv
+
+
+def dbg(el):
+    """Show a failed experiment only in debug mode (NOVUS_GUI_DEBUG=1 or --debug)."""
+    el.visible = DEBUG
+    return el
+
 
 from novus_join03 import MODES, RECORD, Session, fault_text, mask_addresses, mode_fan_record, mode_record, out_path
 
@@ -199,7 +212,7 @@ engine = Engine()
 @ui.page("/")
 def main_page() -> None:
     ui.add_css(".rec td, .rec th { padding: 1px 1.2rem 1px 0; text-align: left; vertical-align: top; }")
-    ui.label("Novus 300 XOR bus").classes("text-xl font-bold")
+    ui.label("Novus 300 XOR bus" + ("  (debug: failed experiments shown)" if DEBUG else "")).classes("text-xl font-bold")
     dialogs = ui.element()  # page-level parent, so a dialog opened from another dialog is not nested in it
     with ui.row().classes("items-end"):
         host = ui.input("Host", value="192.168.178.15").classes("w-40")
@@ -275,7 +288,7 @@ def main_page() -> None:
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
             also_fan = ui.checkbox("also record 20 (switch fans at once; not for 0/8)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
-            ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange")
+            dbg(ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange"))
         with ui.row().classes("items-end"):
             arm_mode = ui.select({0: "0 on only (master's last stage)", **{k: f"{k} on, then {v}" for k, v in MODES.items()
                                   if 1 <= k <= 6}}, value=2, label="At next power-on").classes("w-72")
@@ -295,7 +308,7 @@ def main_page() -> None:
         ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) requests record 00 with "
                  "'on' (mode 0, host time); once the clock shows run 1, the stage is written as record 00 + 20 "
                  "(otherwise the panel shows off). Needs Send on.").classes("text-xs")
-        with ui.row().classes("items-end"):
+        with dbg(ui.row().classes("items-end")):
             tick_sw = ui.switch("At next power-on: tick EWT-Klappe (in the scan)")
 
             def set_tick(e) -> None:
@@ -309,14 +322,14 @@ def main_page() -> None:
                 s.power_on_tick = bool(e.value)
                 engine.event(f"power-on EWT tick {'ARMED' if e.value else 'disarmed'}")
             tick_sw.on_value_change(set_tick)
-        ui.label("Tested 16.12.2026: the scan registers 07 but grants nothing (see reference). Armed: the first scan poll to 07 after a bus silence (mains off/on) is answered "
+        dbg(ui.label("Tested 16.12.2026: the scan registers 07 but grants nothing (see reference). Armed: the first scan poll to 07 after a bus silence (mains off/on) is answered "
                  "with a write request 01 03 02 87 01 00 78 (page 00 = record a0), repeated on up to 2 more "
                  "scan polls. On grant 07 02 03 00 10: record a0 byte 1 = 02, then 07 answers its polls. "
                  "Answering the scan joins 07 even without a grant: keep the tool running (it acks 07's pages) "
-                 "until the next mains reset. Needs Send on; can be combined with the power-on mode.").classes("text-xs")
+                 "until the next mains reset. Needs Send on; can be combined with the power-on mode.").classes("text-xs"))
         ui.label("Written from 07 and confirmed: 1-6 and 8; 0 = on (only from standby/off). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
-    with ui.card().classes("w-full"):
+    with dbg(ui.card().classes("w-full")):
         ui.label("03 type test: does another type byte give 03 a regular poll slot?").classes("font-bold")
         with ui.row().classes("items-end"):
             t03_in = ui.select({"03 01 00": "03 01 00 (accessory/defroster style)", "03 06 08": "03 06 08 (fan-slave style)",
@@ -353,7 +366,7 @@ def main_page() -> None:
             data_in = ui.input("16 data bytes (hex)").classes("w-[34rem] font-mono")
             ui.button("Load current", on_click=lambda: load_current())
             ui.button("Write once ...", on_click=lambda: confirm_write()).props("color=red")
-            ui.button("Unsolicited (test) ...", on_click=lambda: confirm_unsolicited()).props("color=orange")
+            dbg(ui.button("Unsolicited (test) ...", on_click=lambda: confirm_unsolicited()).props("color=orange"))
         write_state = ui.label().classes("font-mono")
 
     def load_current() -> None:

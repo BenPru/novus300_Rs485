@@ -26,6 +26,7 @@ The converter (Waveshare RS485 TO POE ETH) must use Transfer Protocol = None, TC
 cd novus_v1_tool
 python3 -m venv .venv && .venv/bin/pip install nicegui   # once, only for the GUI
 .venv/bin/python novus_gui.py                             # http://localhost:8085
+.venv/bin/python novus_gui.py --debug                     # also the failed experiments (or NOVUS_GUI_DEBUG=1)
 python3 novus_join03.py 192.168.178.15 4196               # dry run until Ctrl+C
 python3 novus_join03.py --replay tick_ewt.log             # offline analysis
 ```
