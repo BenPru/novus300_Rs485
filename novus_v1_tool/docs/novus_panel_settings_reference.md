@@ -400,6 +400,26 @@ Record a0 = `00 32 00 dc 00 05 00 …` (byte 1 `02` → `00`, EWT-Klappe not pre
 
 `00` is the broadcast address, but only for the clock frame: all 79 961 frames to `00` in all captures are type 00.
 
+### Standby and power-on with EWT-Klappe ticked (`gui_20261216-175444`, `-180536`, `-181427`, `-182106`, `-182954`, 16.12.2026)
+
+**Standby written by `07`:** record 00 mode `08 01` (record 00 only) → clock mode 8 at once, run 0 about 6 s later. From run 0 on the master polls **only `02`** (1/s) plus the clock (1/s); `04`, `05` and `07` are not polled at all (none in 70 s). Fault `00`: in standby the master does not miss `07`.
+
+**Unsolicited writes in the standby gap** (about 960 ms idle after each clock frame): record 00 with mode 1, mode 0 (on) and mode 8 to the master `01`, and record 00 as "master" to the panel `02` (`02 11 04 00 …`). **All ignored**: no mode change, no write-back by the panel, no fault.
+
+**Power-on (mains) while in standby, EWT-Klappe ticked, `07` not answering:**
+
+| Time (`-181427`) | Bus |
+|---|---|
+| 290.1–290.7 s | scan polls 03, 06, 07 (3 fast polls), 12–17 |
+| 290.7–291.7 s | dump to the panel (16 pages), pages to `04` (p00–p50) and `05` (p00) |
+| 291.73–291.81 s | one poll each to `02`, `04`, `05`, `07` |
+| from 291.81 s | **only polls to `07`, 1/s, no clock frames, no other polls** – indefinitely (minutes) |
+
+- The master **waits for `07` at start-up without a time-out and without a fault code**. The panel is not polled, so it stays dark and cannot be woken (the 5 s press has no effect).
+- As soon as `07` answered (`-182954`, GUI with Resume), the master went on at once: clock frames, mode 8, run 0 (it came back in standby, as before the power cut), panel polled 1/s again. No dump to `07` this time.
+- **Consequence: with EWT-Klappe ticked the unit does not start after a power cut unless `07` answers.** A responder for `07` must be running (or the accessory unticked) before mains power returns.
+- `novus_join03.py` now answers by itself when the master keeps polling the accessory (3 polls more than 0.5 s apart after a silence or in total), so the scan alone still never joins it. Untested idea: request a mode write in the first poll after the power-on scan (GUI "At next power-on").
+
 
 ## Comparison with the LED unit from issue #10
 

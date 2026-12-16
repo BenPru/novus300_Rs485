@@ -208,7 +208,8 @@ def main_page() -> None:
         reply = ui.input("Poll reply", value="07 01 00").classes("w-28")
         resume = ui.checkbox("Resume (07 still ticked)", value=False).tooltip(
             "After a restart of this tool while EWT-Klappe is ticked: answer polls at once instead of "
-            "waiting for the master's pages. Must be back within ~10 s, else fault 97.")
+            "waiting for the master's pages. Must be back within ~10 s, else fault 97. Applies at once.")
+        resume.on_value_change(lambda e: setattr(engine.session, "resume", e.value) if engine.session else None)
         out = ui.input("Log name", value="gui_" + time.strftime("%Y%m%d-%H%M%S")).classes("w-56")
         connect_btn = ui.button("Connect")
         ui.button("Leave bus (untick EWT) ...", on_click=lambda: confirm_leave())
@@ -269,6 +270,21 @@ def main_page() -> None:
             also_fan = ui.checkbox("also record 20 (switch fans at once; not for 0/8)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
             ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange")
+        with ui.row().classes("items-end"):
+            arm_mode = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=0, label="At next power-on").classes("w-64")
+            arm_sw = ui.switch("armed")
+
+            def set_arm(e) -> None:
+                s = engine.session
+                if not s:
+                    ui.notify("Connect first", type="negative")
+                    arm_sw.value = False
+                    return
+                s.power_on_mode = arm_mode.value if e.value else None
+                engine.event(f"power-on mode request {'ARMED: mode ' + str(arm_mode.value) if e.value else 'disarmed'}")
+            arm_sw.on_value_change(set_arm)
+        ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) carries a write request for "
+                 "record 00 with this mode and the host's time. Needs Send on.").classes("text-xs")
         ui.label("Seen from the panel: 1, 2, 4, 8 and 0 (on from standby). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
     with ui.card().classes("w-full"):
@@ -298,7 +314,7 @@ def main_page() -> None:
         if not engine.send:
             ui.notify("Send is off", type="negative")
             return None
-        if s.pages_by[0x07] == 0:
+        if s.pages_by[0x07] == 0 and not s.resume:
             ui.notify("07 has no poll slot yet (tick EWT-Klappe first)", type="negative")
             return None
         if s.write_job and s.write_job["state"] in ("pending", "requested"):

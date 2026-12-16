@@ -159,6 +159,14 @@ def mode_fan_record(rec20: bytes, mode: int) -> bytes:
     return bytes(d)
 
 
+def mode_record_now(mode: int) -> bytes:
+    """Record 00 like mode_record(), with the host's local time (used when the bus clock is stale,
+    e.g. right after power-on). Weekday byte: Monday = 0, as on the bus (Wed 16.12.2026 = 02)."""
+    t = time.localtime()
+    tail = (0, 0) if mode == 0 else (mode, 1)
+    return bytes((0x02, t.tm_sec, t.tm_min, t.tm_hour, t.tm_wday, t.tm_mday, t.tm_mon, t.tm_year % 100) + tail) + bytes(6)
+
+
 def mask_addresses(mask: int) -> str:
     return " ".join(f"{bit:02x}" for bit in range(8) if mask >> bit & 1) or "none"
 
@@ -253,6 +261,11 @@ class Session:
         self.resume = resume  # accessory already ticked (host restart): answer polls without waiting for pages
         self.pause_until = 0.0  # test: answer nothing (polls, pages, grants) until this time (ms)
         self.pause_missed = 0
+        self.power_on_mode: int | None = None  # armed: request this mode in the first poll after a bus silence
+        self.after_silence = False
+        self.last_rx = None
+        self.last_poll_t = None
+        self.slow_polls = 0  # polls to us more than 0.5 s apart (a waiting master, not the scan)
         self.unsolicited: dict | None = None  # test: one data frame without request/grant, see send_unsolicited()
         self.mine = {a: build(0x01, 0x02, bytes((a, 0x10))) for a in addrs}  # poll replies
         if poll_reply is not None:  # --poll-reply: custom reply payload for the single ack-only address
@@ -371,6 +384,10 @@ class Session:
     def feed(self, data: bytes, t_rx: float, now) -> list[tuple[bytes, str]]:
         """Process received bytes; return the replies to send (always computed, sent only with --send)."""
         replies = []
+        if self.last_rx is not None and now - self.last_rx > 3000:
+            self.after_silence = True  # mains off/on (or converter reconnect)
+            self.last_poll_t = None  # poll gaps count from the first poll after the silence
+        self.last_rx = now
         for frame in self.frames.feed(data):
             dest, _, kind = frame[:3]
             payload = frame[3:-1]
@@ -454,7 +471,23 @@ class Session:
             if n <= 6 or n % 50 == 0:
                 self.event(f"poll {d} #{n}: NOT answered (--ack-only)")
             return None
-        if kind == 0x01 and self.ack_only and self.pages_by[dest] == 0 and not self.resume:
+        if kind == 0x01:
+            slow = self.last_poll_t is not None and now - self.last_poll_t > 500
+            self.slow_polls += slow
+            self.last_poll_t = now
+            # after a silence, wait for the first poll that is not part of the fast power-on scan
+            if self.after_silence and slow:
+                self.after_silence = False
+                if self.power_on_mode is not None and not (self.write_job and self.write_job["state"] in ("pending", "requested")):
+                    mode, self.power_on_mode = self.power_on_mode, None
+                    self.event(f"POWER-ON: first poll after a silence, requesting mode {mode} ({MODES.get(mode)})")
+                    self.request_write(dest, 0x60, 0x01, 0x00, mode_record_now(mode), now)
+        if (kind == 0x01 and self.ack_only and self.pages_by[dest] == 0 and not self.resume
+                and self.poll_reply is not None and self.slow_polls >= 3):
+            self.resume = True  # the master keeps polling us (start-up wait), not a scan: answer from now on
+            self.event(f"poll {d}: the master keeps polling us ({self.slow_polls} slow polls) - answering from now on")
+        pending = self.write_job is not None and self.write_job["state"] == "pending"
+        if kind == 0x01 and self.ack_only and self.pages_by[dest] == 0 and not self.resume and not pending:
             # Accessory mode: answer polls only after the master has sent us pages (EWT ticked).
             # Otherwise a power-on scan poll would join us the scan way (stale registration).
             if n <= 6 or n % 50 == 0:
