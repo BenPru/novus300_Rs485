@@ -221,6 +221,9 @@ class Session:
         if poll_reply is not None:  # --poll-reply: custom reply payload for the single ack-only address
             self.mine = {addrs[0]: build(0x01, 0x02, poll_reply)}
         self.poll_reply = poll_reply
+        self.reply_payload = {a: (poll_reply if poll_reply is not None else bytes((a, 0x10))) for a in addrs}
+        self.frame_hook = None  # optional callable(frame, now) for every frame (GUI)
+        self.write_job: dict | None = None  # one pending write, see request_write()
         self.addrs = addrs
         self.ack_only = ack_only  # answer pages only, never polls (accessory ack mode)
         self.send = send
@@ -247,8 +250,23 @@ class Session:
     def polls_of(self, a: int) -> int:
         return self.stats[f"{a:02x}:01"]
 
+    def request_write(self, writer: int, req_page: int, dest: int, data_page: int, data: bytes, now: float) -> None:
+        """Queue one write: at the next poll of `writer` set the 0x80 flag with req_page (writer's own
+        numbering); on the matching grant send `data` (16 bytes) to `dest` as page data_page
+        (destination's numbering). States: pending -> requested -> sent, or failed."""
+        if writer not in self.mine or len(data) != 16:
+            raise ValueError("writer must be one of our addresses and data 16 bytes")
+        self.write_job = dict(state="pending", writer=writer, req_page=req_page, dest=dest,
+                              data_page=data_page, data=bytes(data), t=now)
+        self.event(f"WRITE queued: as {writer:02x}, request page {req_page:02x}, then page {data_page:02x} "
+                   f"to {dest:02x}: {data.hex(' ')}")
+
     def tick(self, now: float, print_status: bool) -> None:
-        """Once per second: status line, and the error-093 watchdog."""
+        """Once per second: status line, write timeouts and the error-093 watchdog."""
+        job = self.write_job
+        if job and job["state"] in ("pending", "requested") and now - job["t"] > 3000:
+            self.event(f"WRITE FAILED: no {'poll' if job['state'] == 'pending' else 'grant'} within 3 s")
+            job.update(state="failed", t=now)
         fan = self.stats["04:01"] + self.stats["05:01"]
         fan_new, self.fan_total = fan - self.fan_total, fan
         clock = self.stats["00:00"]
@@ -289,6 +307,8 @@ class Session:
             dest, _, kind = frame[:3]
             payload = frame[3:-1]
             self.stats[f"{dest:02x}:{kind:02x}"] += 1
+            if self.frame_hook:
+                self.frame_hook(frame, now)
             if dest in self.mine:
                 reply = self.mine_frame(frame, now)
                 if reply:
@@ -349,6 +369,30 @@ class Session:
         if kind == 0x01 and self.ack_only and self.poll_reply is None:
             if n <= 6 or n % 50 == 0:
                 self.event(f"poll {d} #{n}: NOT answered (--ack-only)")
+            return None
+        if kind == 0x01 and self.ack_only and self.pages_by[dest] == 0:
+            # Accessory mode: answer polls only after the master has sent us pages (EWT ticked).
+            # Otherwise a power-on scan poll would join us the scan way (stale registration).
+            if n <= 6 or n % 50 == 0:
+                self.event(f"poll {d} #{n}: NOT answered yet (no page received in this session)")
+            return None
+        job = self.write_job
+        if kind == 0x01 and job and job["state"] == "pending":
+            payload = self.reply_payload[dest]
+            flag = 0x80 | ((job["req_page"] >> 1) & 0x78) | dest
+            reply = build(0x01, 0x02, bytes((flag,)) + payload[1:])
+            job.update(state="requested", t=now)
+            self.event(f"WRITE: poll {d} -> request {reply.hex(' ')} (page {job['req_page']:02x}), "
+                       f"waiting for grant")
+            return reply, ""
+        if kind == 0x03 and job and job["state"] == "requested":
+            if frame[3:5] == bytes((job["req_page"], 0x10)):
+                data_frame = build(job["dest"], 0x04, bytes((job["data_page"],)) + job["data"])
+                job.update(state="sent", t=now)
+                self.event(f"WRITE: grant {frame.hex(' ')} -> data {data_frame.hex(' ')}")
+                return data_frame, ""
+            job.update(state="failed", t=now)
+            self.event(f"WRITE FAILED: unexpected grant {frame.hex(' ')}, expected page {job['req_page']:02x}")
             return None
         if kind == 0x01:
             reply = self.mine[dest]

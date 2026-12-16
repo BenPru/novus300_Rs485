@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+"""Browser GUI for the Novus 300 XOR bus tests (NiceGUI). Uses the bus logic of novus_join03.py.
+
+Start (from the project folder, with the local venv):
+    python3 -m venv .venv && .venv/bin/pip install nicegui      # once
+    .venv/bin/python novus_gui.py            # opens http://localhost:8085
+
+What it does:
+  - connects to the RS-485 converter (TCP, Transfer Protocol = None) and logs like novus_join03.py
+    (<out>.log raw chunks, <out>.txt events, <out>.pages);
+  - shows clock, mode/run, fault code, polls per second per address and the 16 panel records,
+    collected from every page on the bus (02 and 01 = record numbering, 03/07 page = record + 60,
+    06 + 70, 05 + 80, 04 p00-p50 = records 20-70); bytes that changed in the last 30 s are red;
+  - optional accessory at 07 (EWT-Klappe): page acks and poll reply (default 07 01 00), answered
+    only after the master has sent pages to 07 in this session (tick EWT-Klappe in Setup);
+  - one write at a time from 07: request page (07's numbering = record + 60) in the poll reply,
+    on the grant send the 16 bytes to the master 01 as page = record.
+
+Nothing is sent unless "Send" is switched on. Writes additionally need a confirmation.
+Safety: tick EWT-Klappe only while 07 is answering; untick it BEFORE disconnecting. After a test
+with Send on: mains reset, then a dry check that 04/05 are polled (see novus_join03.py).
+"""
+
+from __future__ import annotations
+
+import collections
+import socket
+import threading
+import time
+
+from nicegui import ui
+
+from novus_join03 import RECORD, Session, fault_text, mask_addresses
+
+# page -> record: record = (page + K[dest]) & 0xff
+RECORD_OFFSET = {0x01: 0x00, 0x02: 0x00, 0x03: 0xA0, 0x07: 0xA0, 0x06: 0x90, 0x05: 0x80, 0x04: 0x20}
+
+FIELDS = {  # record -> [(first byte, length, name, decoder)], byte 0 = page byte as in the reference
+    0x00: [(1, 1, "flag 02/01=set clock", "hex"), (4, 1, "h", "dec"), (3, 1, "min", "dec"),
+           (2, 1, "s", "dec"), (9, 1, "mode", "dec")],
+    0x20: [(1, 1, "mode", "dec"), (3, 1, "filter days", "dec"), (4, 1, "flags", "hex"),
+           (8, 1, "last stage", "dec"), (10, 2, "filter counter", "u16")],
+    0x30: [(1, 1, "stage1 %", "dec"), (2, 1, "stage2 %", "dec"), (3, 1, "stage3 %", "dec")],
+    0x40: [(1, 2, "bypass upper °C", "t10"), (3, 2, "lower °C", "t10"), (5, 1, "hyst K", "d10"),
+           (6, 1, "flags (04=bypass on)", "hex"), (7, 1, "setup", "hex"), (8, 1, "auf", "dec"),
+           (9, 1, "zu", "dec")],
+    0x50: [(1, 2, "min supply °C", "t10"), (4, 2, "bypass closed below °C", "t10"), (9, 2, "frost °C", "t10")],
+    0x80: [(6, 2, "frost °C", "t10")],
+    0x90: [(1, 1, "Heizregister type", "hex")],
+    0xA0: [(1, 1, "EWT present", "hex")],
+    0xE0: [(3, 1, "device mask", "mask")],
+}
+NAMES = {0x00: "time/mode", 0x10: "0e 55..", 0x20: "fan p00", 0x30: "fan p10 stages", 0x40: "fan p20 bypass",
+         0x50: "fan p30 frost", 0x60: "fan p40", 0x70: "fan p50", 0x80: "defroster p00", 0x90: "Heizregister",
+         0xA0: "EWT-Klappe", 0xB0: "?", 0xC0: "?", 0xD0: "?", 0xE0: "device mask", 0xF0: "counters"}
+
+
+def decode(rec: int, data: bytes) -> str:
+    out = []
+    for first, n, name, kind in FIELDS.get(rec, []):
+        raw = data[first - 1:first - 1 + n]
+        if len(raw) < n:
+            continue
+        v = int.from_bytes(raw, "little", signed=kind == "t10")
+        text = {"hex": f"{v:02x}", "dec": f"{v}", "u16": f"{v}", "t10": f"{v / 10:.1f}",
+                "d10": f"{v / 10:.1f}", "mask": f"{v:02x} = {mask_addresses(v)}"}[kind]
+        out.append(f"{name} {text}")
+    return ", ".join(out)
+
+
+class Engine:
+    """Bus connection in a background thread; the GUI reads its state."""
+
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.events: collections.deque[tuple[int, str]] = collections.deque(maxlen=500)
+        self.event_seq = 0
+        self.records: dict[int, dict] = {}
+        self.thread: threading.Thread | None = None
+        self.stop_flag = False
+        self.send = False
+        self.session: Session | None = None
+        self.connected = False
+        self.t0 = time.perf_counter()
+        self.rates: dict[str, float] = {}
+        self._last_stats: dict[str, int] = {}
+        self.out = ""
+
+    def now_ms(self) -> float:
+        return (time.perf_counter() - self.t0) * 1000
+
+    def event(self, text: str) -> None:
+        line = f"{self.now_ms():10.1f} ms  {text}"
+        with self.lock:
+            self.event_seq += 1
+            self.events.append((self.event_seq, line))
+        if self._ev:
+            self._ev.write(line + "\n")
+            self._ev.flush()
+
+    _ev = None
+
+    def on_frame(self, frame: bytes, now: float) -> None:
+        dest, _, kind = frame[:3]
+        if kind != 0x04 or dest not in RECORD_OFFSET:
+            return
+        page, data = frame[3], frame[4:-1]
+        if dest == 0x04 and page > 0x50:
+            return
+        rec = (page + RECORD_OFFSET[dest]) & 0xFF
+        with self.lock:
+            old = self.records.get(rec)
+            changed = dict(old["changed"]) if old else {}
+            if old:
+                for i, (a, b) in enumerate(zip(old["data"], data)):
+                    if a != b:
+                        changed[i] = now
+            self.records[rec] = dict(data=bytes(data), t=now, src=f"{dest:02x}:p{page:02x}", changed=changed)
+
+    def start(self, host: str, port: int, accessory: bool, poll_reply: bytes | None, out: str) -> None:
+        self.stop_flag = False
+        self.out = out
+        self.thread = threading.Thread(target=self._run, args=(host, port, accessory, poll_reply, out), daemon=True)
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stop_flag = True
+
+    def _run(self, host: str, port: int, accessory: bool, poll_reply: bytes | None, out: str) -> None:
+        self.t0 = time.perf_counter()
+        try:
+            rawlog, self._ev, pages = open(out + ".log", "xb"), open(out + ".txt", "x"), open(out + ".pages", "x")
+        except OSError as e:
+            self.event(f"cannot open log files: {e}")
+            return
+        try:
+            with socket.create_connection((host, port), timeout=5) as sock, rawlog, pages:
+                sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                sock.settimeout(0.2)
+                addrs = [0x07] if accessory else []
+                self.session = Session(addrs, False, self.event, pages, ack_only=accessory,
+                                       poll_reply=poll_reply if accessory else None)
+                self.session.frame_hook = self.on_frame
+                self.connected = True
+                self.event(f"connected to {host}:{port}, accessory 07: "
+                           f"{'on, reply ' + poll_reply.hex(' ') if accessory and poll_reply else 'off'}, "
+                           f"logging to {out}.*")
+                last_tick = 0.0
+                while not self.stop_flag:
+                    if self.now_ms() - last_tick >= 1000:
+                        last_tick = self.now_ms()
+                        self.session.tick(last_tick, False)
+                        self._rates()
+                    try:
+                        data = sock.recv(4096)
+                    except socket.timeout:
+                        continue
+                    t_rx = self.now_ms()
+                    if not data:
+                        self.event("connection closed by the converter")
+                        break
+                    rawlog.write(RECORD.pack(t_rx / 1000, len(data)) + data)
+                    for reply, label in self.session.feed(data, t_rx, self.now_ms()):
+                        if self.send:
+                            sock.sendall(reply)
+                        if label:
+                            self.event(("" if self.send else "would send: ") + label)
+                    pages.flush()
+        except OSError as e:
+            self.event(f"connection error: {e}")
+        finally:
+            self.connected = False
+            self.event("disconnected")
+            if self._ev:
+                self._ev.close()
+                self._ev = None
+
+    def _rates(self) -> None:
+        stats = dict(self.session.stats)
+        rates = {}
+        for key, v in stats.items():
+            if key.endswith(":01"):
+                rates[key[:2]] = v - self._last_stats.get(key, 0)
+        self._last_stats = stats
+        self.rates = rates
+
+
+engine = Engine()
+
+
+@ui.page("/")
+def main_page() -> None:
+    ui.label("Novus 300 XOR bus").classes("text-xl font-bold")
+    with ui.row().classes("items-end"):
+        host = ui.input("Host", value="192.168.178.15").classes("w-40")
+        port = ui.number("Port", value=4196, format="%d").classes("w-24")
+        accessory = ui.switch("Accessory 07 (EWT-Klappe)", value=True)
+        reply = ui.input("Poll reply", value="07 01 00").classes("w-28")
+        out = ui.input("Log name", value="gui_" + time.strftime("%Y%m%d-%H%M%S")).classes("w-56")
+        connect_btn = ui.button("Connect")
+        send_sw = ui.switch("Send (really answer on the bus)", value=False)
+
+    def toggle_connect() -> None:
+        if engine.connected:
+            engine.stop()
+            return
+        try:
+            pr = bytes.fromhex(reply.value) if accessory.value else None
+        except ValueError:
+            ui.notify("Poll reply: hex bytes, e.g. 07 01 00", type="negative")
+            return
+        if pr is not None and (len(pr) not in (2, 3) or pr[0] != 0x07):
+            ui.notify("Poll reply: 2 or 3 bytes, first byte 07", type="negative")
+            return
+        engine.start(host.value, int(port.value), accessory.value, pr, out.value)
+
+    def set_send(e) -> None:
+        engine.send = e.value
+        engine.event(f"Send switched {'ON' if e.value else 'off'}")
+
+    connect_btn.on_click(toggle_connect)
+    send_sw.on_value_change(set_send)
+
+    status = ui.label().classes("font-mono")
+    rates = ui.label().classes("font-mono")
+    records_html = ui.html("").classes("font-mono text-sm")
+
+    with ui.card().classes("w-full"):
+        ui.label("Write one record (as 07, to the master 01)").classes("font-bold")
+        with ui.row().classes("items-end"):
+            rec_sel = ui.select({r: f"{r:02x} {NAMES[r]}" for r in range(0, 0x100, 0x10)}, value=0x40,
+                                label="Record").classes("w-56")
+            data_in = ui.input("16 data bytes (hex)").classes("w-[34rem] font-mono")
+            ui.button("Load current", on_click=lambda: load_current())
+            ui.button("Write once ...", on_click=lambda: confirm_write()).props("color=red")
+        write_state = ui.label().classes("font-mono")
+
+    def load_current() -> None:
+        with engine.lock:
+            r = engine.records.get(rec_sel.value)
+        if not r:
+            ui.notify("Record not seen yet", type="warning")
+            return
+        data_in.value = r["data"].hex(" ")
+
+    def confirm_write() -> None:
+        s = engine.session
+        if not (engine.connected and s and 0x07 in s.mine):
+            ui.notify("Connect with accessory 07 first", type="negative")
+            return
+        if not engine.send:
+            ui.notify("Send is off", type="negative")
+            return
+        if s.pages_by[0x07] == 0:
+            ui.notify("07 has no poll slot yet (tick EWT-Klappe first)", type="negative")
+            return
+        try:
+            data = bytes.fromhex(data_in.value)
+        except ValueError:
+            ui.notify("Data: 16 hex bytes", type="negative")
+            return
+        if len(data) != 16:
+            ui.notify(f"Data: 16 bytes needed, got {len(data)}", type="negative")
+            return
+        rec = rec_sel.value
+        req_page = (rec + 0x60) & 0xFF  # 07's own numbering
+        flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+        with engine.lock:
+            cur = engine.records.get(rec)
+        diff = "unknown (record not seen)" if not cur else (
+            ", ".join(f"byte {i + 1}: {a:02x}->{b:02x}" for i, (a, b) in enumerate(zip(cur["data"], data)) if a != b)
+            or "none (unchanged rewrite)")
+        with ui.dialog() as dlg, ui.card():
+            ui.label(f"Write record {rec:02x} ({NAMES[rec]})").classes("font-bold")
+            ui.label(f"poll reply with request: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} "
+                     f"(page {req_page:02x} in 07's numbering)").classes("font-mono")
+            ui.label(f"expected grant: 07 02 03 {req_page:02x} 10").classes("font-mono")
+            ui.label(f"data frame: 01 11 04 {rec:02x} {data.hex(' ')}").classes("font-mono")
+            ui.label(f"changes: {diff}").classes("font-mono")
+            ui.label(decode(rec, data)).classes("font-mono")
+            with ui.row():
+                ui.button("Write", on_click=lambda: (s.request_write(0x07, req_page, 0x01, rec, data, engine.now_ms()),
+                                                     dlg.close())).props("color=red")
+                ui.button("Cancel", on_click=dlg.close)
+        dlg.open()
+
+    ui.label("Events").classes("font-bold")
+    log = ui.log(max_lines=500).classes("w-full h-72 font-mono text-xs")
+    shown = {"seq": 0}
+
+    def refresh() -> None:
+        connect_btn.text = "Disconnect" if engine.connected else "Connect"
+        s = engine.session
+        if s:
+            fault = getattr(s, "fault", 0)
+            status.text = (f"{'CONNECTED' if engine.connected else 'not connected'}   clock {s.last_clock}   "
+                           f"fault {fault_text(fault)}   send {'ON' if engine.send else 'off'}")
+            rates.text = "polls/s: " + "  ".join(f"{a}={n}" for a, n in sorted(engine.rates.items()))
+            job = s.write_job
+            write_state.text = (f"write: {job['state']} (record {job['data_page']:02x})" if job else "write: none")
+        now = engine.now_ms()
+        rows = []
+        with engine.lock:
+            recs = dict(engine.records)
+            new = [line for seq, line in engine.events if seq > shown["seq"]]
+            shown["seq"] = engine.event_seq
+        for rec in range(0, 0x100, 0x10):
+            r = recs.get(rec)
+            if not r:
+                rows.append(f"<tr><td>{rec:02x}</td><td>{NAMES[rec]}</td><td colspan=3>-</td></tr>")
+                continue
+            cells = " ".join(
+                f"<span style='color:{'red' if now - r['changed'].get(i, -1e9) < 30000 else 'inherit'}'>{b:02x}</span>"
+                for i, b in enumerate(r["data"]))
+            rows.append(f"<tr><td>{rec:02x}</td><td>{NAMES[rec]}</td><td>{cells}</td>"
+                        f"<td>{decode(rec, r['data'])}</td><td>{r['src']} {(now - r['t']) / 1000:.0f}s</td></tr>")
+        records_html.content = ("<table cellpadding=3 style='white-space:nowrap'><tr><th>rec</th><th>name</th><th>bytes 1-16</th>"
+                                "<th>decoded</th><th>last seen</th></tr>" + "".join(rows) + "</table>")
+        for line in new:
+            log.push(line)
+
+    ui.timer(0.5, refresh)
+
+
+if __name__ in {"__main__", "__mp_main__"}:
+    ui.run(title="Novus XOR bus", port=8085, reload=False, show=__import__("os").environ.get("NOVUS_GUI_NOSHOW") is None)
