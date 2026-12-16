@@ -526,11 +526,14 @@ class Session:
             self.resume = True  # the master keeps polling us (start-up wait), not a scan: answer from now on
             self.event(f"poll {d}: the master keeps polling us ({self.slow_polls} slow polls) - answering from now on")
         pending = self.write_job is not None and self.write_job["state"] == "pending"
-        if kind == 0x01 and self.ack_only and self.pages_by[dest] == 0 and not self.resume and not pending:
-            # Accessory mode: answer polls only after the master has sent us pages (EWT ticked).
-            # Otherwise a power-on scan poll would join us the scan way (stale registration).
+        # after a silence, polls before the first slow one are the power-on scan (after_silence still set)
+        scan = kind == 0x01 and self.after_silence
+        if kind == 0x01 and self.ack_only and (scan or (self.pages_by[dest] == 0 and not self.resume)) and not pending:
+            # Accessory mode: answer polls only after the master has sent us pages (EWT ticked) or with
+            # resume, and never a power-on scan poll: that would join us the scan way (stale registration).
             if n <= 6 or n % 50 == 0:
-                self.event(f"poll {d} #{n}: NOT answered yet (no page received in this session)")
+                self.event(f"poll {d} #{n}: NOT answered " + ("(power-on scan)" if scan else
+                                                              "yet (no page received in this session)"))
             return None
         if kind == 0x01 and self.unsolicited and self.unsolicited["mode"] == "poll":
             frame_out = self.unsolicited["frame"]

@@ -80,7 +80,7 @@ class Engine:
         self.records: dict[int, dict] = {}
         self.thread: threading.Thread | None = None
         self.stop_flag = False
-        self.send = False
+        self.send = True  # default on (GUI switch shows it)
         self.session: Session | None = None
         self.connected = False
         self.t0 = time.perf_counter()
@@ -206,14 +206,15 @@ def main_page() -> None:
         port = ui.number("Port", value=4196, format="%d").classes("w-24")
         accessory = ui.switch("Accessory 07 (EWT-Klappe)", value=True)
         reply = ui.input("Poll reply", value="07 01 00").classes("w-28")
-        resume = ui.checkbox("Resume (07 still ticked)", value=False).tooltip(
+        resume = ui.checkbox("Resume (07 still ticked)", value=engine.session.resume if engine.session else True).tooltip(
             "After a restart of this tool while EWT-Klappe is ticked: answer polls at once instead of "
-            "waiting for the master's pages. Must be back within ~10 s, else fault 97. Applies at once.")
+            "waiting for the master's pages. Must be back within ~10 s, else fault 97. Power-on scan polls "
+            "are never answered (no scan join). Applies at once.")
         resume.on_value_change(lambda e: setattr(engine.session, "resume", e.value) if engine.session else None)
         out = ui.input("Log name", value="gui_" + time.strftime("%Y%m%d-%H%M%S")).classes("w-56")
         connect_btn = ui.button("Connect")
         ui.button("Leave bus (untick EWT) ...", on_click=lambda: confirm_leave())
-        send_sw = ui.switch("Send (really answer on the bus)", value=False)
+        send_sw = ui.switch("Send (really answer on the bus)", value=engine.send)
 
     def polled_07() -> bool:
         return engine.connected and engine.rates.get("07", 0) > 0
