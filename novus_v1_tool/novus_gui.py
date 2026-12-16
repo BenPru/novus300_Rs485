@@ -271,7 +271,8 @@ def main_page() -> None:
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
             ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange")
         with ui.row().classes("items-end"):
-            arm_mode = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=0, label="At next power-on").classes("w-64")
+            arm_mode = ui.select({0: "0 on only (master's last stage)", **{k: f"{k} on, then {v}" for k, v in MODES.items()
+                                  if 1 <= k <= 6}}, value=2, label="At next power-on").classes("w-72")
             arm_sw = ui.switch("armed")
 
             def set_arm(e) -> None:
@@ -283,8 +284,9 @@ def main_page() -> None:
                 s.power_on_mode = arm_mode.value if e.value else None
                 engine.event(f"power-on mode request {'ARMED: mode ' + str(arm_mode.value) if e.value else 'disarmed'}")
             arm_sw.on_value_change(set_arm)
-        ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) carries a write request for "
-                 "record 00 with this mode and the host's time. Needs Send on.").classes("text-xs")
+        ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) requests record 00 with "
+                 "'on' (mode 0, host time); once the clock shows run 1, the stage is written as record 00 + 20 "
+                 "(otherwise the panel shows off). Needs Send on.").classes("text-xs")
         ui.label("Seen from the panel: 1, 2, 4, 8 and 0 (on from standby). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
     with ui.card().classes("w-full"):

@@ -261,7 +261,8 @@ class Session:
         self.resume = resume  # accessory already ticked (host restart): answer polls without waiting for pages
         self.pause_until = 0.0  # test: answer nothing (polls, pages, grants) until this time (ms)
         self.pause_missed = 0
-        self.power_on_mode: int | None = None  # armed: request this mode in the first poll after a bus silence
+        self.power_on_mode: int | None = None  # armed: wake with mode 0 at power-on, then set this stage (0 = none)
+        self.after_on_stage: int | None = None  # stage to set once the clock shows run 1 after the power-on wake
         self.after_silence = False
         self.last_rx = None
         self.last_poll_t = None
@@ -409,6 +410,15 @@ class Session:
                 if payload[0] != self.fault:
                     self.fault = payload[0]
                     self.event(f"fault code {fault_text(payload[0])}")
+                if self.after_on_stage and payload[9] == 1 and not (
+                        self.write_job and self.write_job["state"] in ("pending", "requested")):
+                    stage, self.after_on_stage = self.after_on_stage, None
+                    writer = next(iter(self.mine))
+                    self.event(f"POWER-ON: running (run 1), setting stage {stage}")
+                    self.request_write(writer, 0x60, 0x01, 0x00, mode_record(bytes(payload), stage), now)
+                    fan = self.tracker.pages.get(0x04, {}).get(0x00)
+                    if fan:
+                        self.request_write(writer, 0x80, 0x01, 0x20, mode_fan_record(fan, stage), now, queue=True)
                 job = self.unsolicited
                 if job and job["mode"] == "gap":
                     self.unsolicited = None
@@ -479,9 +489,13 @@ class Session:
             if self.after_silence and slow:
                 self.after_silence = False
                 if self.power_on_mode is not None and not (self.write_job and self.write_job["state"] in ("pending", "requested")):
-                    mode, self.power_on_mode = self.power_on_mode, None
-                    self.event(f"POWER-ON: first poll after a silence, requesting mode {mode} ({MODES.get(mode)})")
-                    self.request_write(dest, 0x60, 0x01, 0x00, mode_record_now(mode), now)
+                    stage, self.power_on_mode = self.power_on_mode, None
+                    # 16.12.2026: a stage alone left the unit "mode 1, run 0" (fans off); "on" (mode 0) starts
+                    # it, but the master then shows mode 0 (panel: off) until a stage is written.
+                    self.after_on_stage = stage if 1 <= stage <= 6 else None
+                    self.event(f"POWER-ON: first poll after a silence, requesting on (mode 0)"
+                               + (f", then stage {stage} after run 1" if self.after_on_stage else ""))
+                    self.request_write(dest, 0x60, 0x01, 0x00, mode_record_now(0), now)
         if (kind == 0x01 and self.ack_only and self.pages_by[dest] == 0 and not self.resume
                 and self.poll_reply is not None and self.slow_polls >= 3):
             self.resume = True  # the master keeps polling us (start-up wait), not a scan: answer from now on

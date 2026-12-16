@@ -418,7 +418,22 @@ Record a0 = `00 32 00 dc 00 05 00 …` (byte 1 `02` → `00`, EWT-Klappe not pre
 - The master **waits for `07` at start-up without a time-out and without a fault code**. The panel is not polled, so it stays dark and cannot be woken (the 5 s press has no effect).
 - As soon as `07` answered (`-182954`, GUI with Resume), the master went on at once: clock frames, mode 8, run 0 (it came back in standby, as before the power cut), panel polled 1/s again. No dump to `07` this time.
 - **Consequence: with EWT-Klappe ticked the unit does not start after a power cut unless `07` answers.** A responder for `07` must be running (or the accessory unticked) before mains power returns.
-- `novus_join03.py` now answers by itself when the master keeps polling the accessory (3 polls more than 0.5 s apart after a silence or in total), so the scan alone still never joins it. Untested idea: request a mode write in the first poll after the power-on scan (GUI "At next power-on").
+- `novus_join03.py` now answers by itself when the master keeps polling the accessory (3 polls more than 0.5 s apart after a silence or in total), so the scan alone still never joins it.
+
+### Writing at power-on (`gui_20261216-183844`, 16.12.2026)
+
+The first poll to `07` after the power-on scan (the master waits there) carried a write request. **The master granted it at once**, before starting its normal cycle.
+
+| Test | Our record 00 | Result |
+|---|---|---|
+| 1 (95.9 s, from standby) | mode `01 01` (stage 1) | grant +32 ms. Master forwarded record 00 to the panel as **`01 00`**; clock **mode 1, run 0**; fan slave p00 stayed `08` (standby); from 103 s only `02` polled. Panel showed stage 1, fans off. Panel stage changes then wrote `02 00` (byte 10 `00`) → clock mode 2, run 0, fans still off. |
+| 2 (706.3 s, from that state) | `00 00` (on) | grant +31 ms; clock **mode 0, run 0**, fan slave byte 8 → `02` (4 s later), clock **run 1** at 721.0 s, fans at stage 2, normal cycle `02 04 05 07` (7.4/s each). Panel got mode `00` and showed **off**. |
+| then | GUI "Set mode 2" (record 00 `02 01` + record 20) | panel shows stage 2 again, fans unchanged |
+
+- **Record 00 byte 10 is the run state**, not a constant `01`. The master sets it; the panel copies it from the master's record 00 and writes it back with every mode change. With `00` there, panel stage changes did not start the unit.
+- **Only mode 0 ("on") starts the unit.** A stage alone sets mode and stage but leaves it off. After our "on" the master kept mode 0 literally (the panel's own wake from standby showed the last stage instead; here the start state was "mode 2, run 0", which may explain the difference).
+- So a remote wake is: "on" (mode 0), then, once run 1, the stage as record 00 + record 20. `novus_join03` does this for "At next power-on" (GUI).
+- Device mask in the power-on dump: `b6` = 01 02 04 05 **07** (before: `36`). Bit 7 = `07`, set once `07` had answered at start-up.
 
 
 ## Comparison with the LED unit from issue #10
