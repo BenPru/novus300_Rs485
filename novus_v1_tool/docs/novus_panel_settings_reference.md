@@ -326,6 +326,23 @@ The next step is a write request in `07`'s poll reply. By the numbering rules (g
 
 Planned first test: write record 40 **unchanged** (taken from the dump `07` has just received), as the panel does when the bypass menu is only viewed. Then one visible change (e.g. upper threshold 21.0 → 20.5 °C) and back.
 
+### First writes from `07`: successful (`gui_20261216-164627`, 16.12.2026)
+
+Done with `novus_gui.py`, EWT-Klappe ticked, `07` answering polls with `07 01 00`. Three writes of record 40, each one request → grant → data, no retry needed, fault code `00` throughout, normal poll cycle afterwards:
+
+| Time | Data (bytes 1–2) | Our request (poll reply) | Grant | Master → panel `02` record 40 | Master → fan slave `04` p20 |
+|---|---|---|---|---|---|
+| 163.59 s | `d2 00` (unchanged, 21.0 °C) | `d7 01 00` | `07:03 a0 10` +32 ms | 163.68 s, ack `01 00 0f f0` | (no change visible) |
+| 310.38 s | `cd 00` (20.5 °C) | `d7 01 00` | +32 ms | 310.49 s, `1:d2>cd` | 313.83 s, `1:d2>cd` |
+| 343.57 s | `d2 00` (21.0 °C) | `d7 01 00` | +32 ms | 343.67 s, `1:cd>d2` | 343.93 s |
+
+- Each data frame was `01 11 04 40 <16 bytes> <xor>`, byte-identical to the panel's own record-40 write.
+- **The master forwards a write from `07` to the panel as well** (65–70 ms after the grant), so the panel menu shows the new value at once. When the panel itself writes, it gets nothing back; the fan slave gets the record on its next p20 slot in both cases (0.3–3.5 s).
+- The panel menu showed 20.5 °C and then 21.0 °C again (user check).
+- Confirms the numbering rules: the request flag carries `07`'s page (bits 3–6), the grant echoes it, the data frame uses the master's page.
+
+**Mode writes (record 00, next test).** The panel's own mode writes all have the same shape: `02 s m h wd d m y <mode> 01 00 00 00 00 00 00`, time in binary (not BCD, unlike the clock frame). Mode values seen: `01` stage 1, `04` boost, `08` standby; switching on from standby is `00 00` in bytes 9–10. `novus_join03.mode_record()` builds this from the last clock broadcast, so the clock is rewritten with its current value. Request `b7 01 00` (page 60), expected grant `07:03 60 10`, data page `00`. Stages 2/3, away (5) and automatic (6) are expected from the integration's mode numbers but not yet seen from the panel.
+
 
 ## Comparison with the LED unit from issue #10
 

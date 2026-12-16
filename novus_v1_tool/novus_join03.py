@@ -128,6 +128,25 @@ def fault_text(code: int) -> str:
     return f"{code:02x} = {code} (communication fault, missing device: {name})"
 
 
+# Record 00 mode byte (byte 9) as written by the TFT panel; numbers as in the integration's TFT_MODES.
+# Seen on the bus: 1, 4, 8 (byte 10 = 01) and 0 with byte 10 = 00 when switching on from standby.
+MODES = {1: "level 1", 2: "level 2", 3: "level 3", 4: "boost", 5: "away", 6: "automatic", 8: "standby",
+         0: "on (leave standby, resume)"}
+
+
+def bcd(b: int) -> int:
+    return (b >> 4) * 10 + (b & 0x0F)
+
+
+def mode_record(clock: bytes, mode: int) -> bytes:
+    """Record 00 (16 data bytes) as the panel writes it for a mode change: 02, then the bus clock
+    in binary (s m h weekday d m y), then mode and 01 (00 00 for "on from standby"), then zeros.
+    `clock` is the clock broadcast payload (BCD, byte 0 = fault code)."""
+    s, mi, h, wd, d, mo, y = (bcd(b) for b in clock[1:8])
+    tail = (0, 0) if mode == 0 else (mode, 1)
+    return bytes((0x02, s, mi, h, wd, d, mo, y) + tail) + bytes(6)
+
+
 def mask_addresses(mask: int) -> str:
     return " ".join(f"{bit:02x}" for bit in range(8) if mask >> bit & 1) or "none"
 
@@ -239,6 +258,7 @@ class Session:
         self.scan_seen: set[int] = set()
         self.state = None  # (mode, run) from the clock frame
         self.last_clock = "-"
+        self.clock_payload: bytes | None = None  # last clock broadcast: fault s m h wd d m y mode run (BCD)
         self.fault = 0  # clock frame byte 0: 0 = no fault, else 0x5a + address of the missing device
         self.expected_grant: int | None = None
         self.granted: int | None = None  # destination of the last grant, until its data frame
@@ -318,6 +338,7 @@ class Session:
                 continue
             if kind == 0x00 and dest == 0x00:
                 clock = f"{payload[3]:02x}:{payload[2]:02x}:{payload[1]:02x} mode {payload[8]} run {payload[9]}"
+                self.clock_payload = bytes(payload)
                 if (payload[8], payload[9]) != self.state:
                     self.state = (payload[8], payload[9])
                     self.event(f"clock {clock}")
@@ -562,6 +583,7 @@ def live(args, addrs: list[int]) -> None:
             if now_ms() - last_status >= 1000:
                 last_status = now_ms()
                 session.tick(last_status, True)
+                rawlog.flush()
             try:
                 data = sock.recv(4096)
             except socket.timeout:

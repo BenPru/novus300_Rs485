@@ -25,13 +25,14 @@ with Send on: mains reset, then a dry check that 04/05 are polled (see novus_joi
 from __future__ import annotations
 
 import collections
+import os
 import socket
 import threading
 import time
 
 from nicegui import ui
 
-from novus_join03 import RECORD, Session, fault_text, mask_addresses, out_path
+from novus_join03 import MODES, RECORD, Session, fault_text, mask_addresses, mode_record, out_path
 
 # page -> record: record = (page + K[dest]) & 0xff
 RECORD_OFFSET = {0x01: 0x00, 0x02: 0x00, 0x03: 0xA0, 0x07: 0xA0, 0x06: 0x90, 0x05: 0x80, 0x04: 0x20}
@@ -153,6 +154,7 @@ class Engine:
                         last_tick = self.now_ms()
                         self.session.tick(last_tick, False)
                         self._rates()
+                        rawlog.flush()
                     try:
                         data = sock.recv(4096)
                     except socket.timeout:
@@ -192,6 +194,7 @@ engine = Engine()
 
 @ui.page("/")
 def main_page() -> None:
+    ui.add_css(".rec td, .rec th { padding: 1px 1.2rem 1px 0; text-align: left; vertical-align: top; }")
     ui.label("Novus 300 XOR bus").classes("text-xl font-bold")
     with ui.row().classes("items-end"):
         host = ui.input("Host", value="192.168.178.15").classes("w-40")
@@ -228,6 +231,13 @@ def main_page() -> None:
     records_html = ui.html("").classes("font-mono text-sm")
 
     with ui.card().classes("w-full"):
+        ui.label("Mode (record 00, as 07, to the master 01)").classes("font-bold")
+        with ui.row().classes("items-end"):
+            mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
+            ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
+        ui.label("Seen from the panel: 1, 4, 8 and 0 (on from standby). 2, 3, 5, 6 not seen yet.").classes("text-xs")
+
+    with ui.card().classes("w-full"):
         ui.label("Write one record (as 07, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             rec_sel = ui.select({r: f"{r:02x} {NAMES[r]}" for r in range(0, 0x100, 0x10)}, value=0x40,
@@ -245,16 +255,50 @@ def main_page() -> None:
             return
         data_in.value = r["data"].hex(" ")
 
-    def confirm_write() -> None:
+    def write_checks():
         s = engine.session
         if not (engine.connected and s and 0x07 in s.mine):
             ui.notify("Connect with accessory 07 first", type="negative")
-            return
+            return None
         if not engine.send:
             ui.notify("Send is off", type="negative")
-            return
+            return None
         if s.pages_by[0x07] == 0:
             ui.notify("07 has no poll slot yet (tick EWT-Klappe first)", type="negative")
+            return None
+        if s.write_job and s.write_job["state"] in ("pending", "requested"):
+            ui.notify("A write is still in progress", type="warning")
+            return None
+        return s
+
+    def confirm_mode() -> None:
+        s = write_checks()
+        if not s:
+            return
+        if s.clock_payload is None:
+            ui.notify("No clock broadcast seen yet", type="negative")
+            return
+        mode = mode_sel.value
+        data = mode_record(s.clock_payload, mode)
+        req_page = 0x60  # record 00 in 07's numbering
+        flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+        with ui.dialog() as dlg, ui.card():
+            ui.label(f"Set mode {mode} = {MODES[mode]}").classes("font-bold")
+            ui.label(f"current: {s.last_clock}, fault {fault_text(getattr(s, 'fault', 0))}").classes("font-mono")
+            ui.label(f"poll reply with request: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} (page 60)").classes("font-mono")
+            ui.label("expected grant: 07 02 03 60 10").classes("font-mono")
+            ui.label(f"data frame: 01 11 04 00 {data.hex(' ')}").classes("font-mono")
+            ui.label("time bytes = bus clock now (binary), so the unit's clock is not changed").classes("text-xs")
+            with ui.row():
+                ui.button("Set mode", on_click=lambda: (
+                    s.request_write(0x07, req_page, 0x01, 0x00, mode_record(s.clock_payload, mode), engine.now_ms()),
+                    dlg.close())).props("color=red")
+                ui.button("Cancel", on_click=dlg.close)
+        dlg.open()
+
+    def confirm_write() -> None:
+        s = write_checks()
+        if not s:
             return
         try:
             data = bytes.fromhex(data_in.value)
@@ -316,7 +360,7 @@ def main_page() -> None:
                 for i, b in enumerate(r["data"]))
             rows.append(f"<tr><td>{rec:02x}</td><td>{NAMES[rec]}</td><td>{cells}</td>"
                         f"<td>{decode(rec, r['data'])}</td><td>{r['src']} {(now - r['t']) / 1000:.0f}s</td></tr>")
-        records_html.content = ("<table cellpadding=3 style='white-space:nowrap'><tr><th>rec</th><th>name</th><th>bytes 1-16</th>"
+        records_html.content = ("<table class='rec' style='white-space:nowrap'><tr><th>rec</th><th>name</th><th>bytes 1-16</th>"
                                 "<th>decoded</th><th>last seen</th></tr>" + "".join(rows) + "</table>")
         for line in new:
             log.push(line)
@@ -325,4 +369,5 @@ def main_page() -> None:
 
 
 if __name__ in {"__main__", "__mp_main__"}:
-    ui.run(title="Novus XOR bus", port=8085, reload=False, show=__import__("os").environ.get("NOVUS_GUI_NOSHOW") is None)
+    ui.run(title="Novus XOR bus", port=int(os.environ.get("NOVUS_GUI_PORT", "8085")), reload=False,
+           show=os.environ.get("NOVUS_GUI_NOSHOW") is None)
