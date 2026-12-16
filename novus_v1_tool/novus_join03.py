@@ -253,6 +253,7 @@ class Session:
         self.resume = resume  # accessory already ticked (host restart): answer polls without waiting for pages
         self.pause_until = 0.0  # test: answer nothing (polls, pages, grants) until this time (ms)
         self.pause_missed = 0
+        self.unsolicited: dict | None = None  # test: one data frame without request/grant, see send_unsolicited()
         self.mine = {a: build(0x01, 0x02, bytes((a, 0x10))) for a in addrs}  # poll replies
         if poll_reply is not None:  # --poll-reply: custom reply payload for the single ack-only address
             self.mine = {addrs[0]: build(0x01, 0x02, poll_reply)}
@@ -306,6 +307,16 @@ class Session:
         self.write_job = job
         self.event(f"WRITE queued: as {writer:02x}, request page {req_page:02x}, then page {data_page:02x} "
                    f"to {dest:02x}: {data.hex(' ')}")
+
+    def send_unsolicited(self, mode: str, dest: int, page: int, data: bytes) -> None:
+        """Test whether the master takes data without a grant. mode "poll": instead of the next poll
+        reply of our address (our own slot, no collision). mode "gap": right after the next clock
+        frame, only in standby (about 960 ms idle then); cancelled otherwise."""
+        if mode not in ("poll", "gap") or len(data) != 16:
+            raise ValueError("mode poll or gap, 16 data bytes")
+        self.unsolicited = dict(mode=mode, frame=build(dest, 0x04, bytes((page,)) + data))
+        self.event(f"UNSOLICITED queued ({'next poll to us' if mode == 'poll' else 'after the next clock frame'}): "
+                   f"{self.unsolicited['frame'].hex(' ')}")
 
     def pause(self, seconds: float, now: float) -> None:
         """Test the master's tolerance: answer nothing for `seconds`, as if the host were restarting."""
@@ -381,6 +392,15 @@ class Session:
                 if payload[0] != self.fault:
                     self.fault = payload[0]
                     self.event(f"fault code {fault_text(payload[0])}")
+                job = self.unsolicited
+                if job and job["mode"] == "gap":
+                    self.unsolicited = None
+                    if payload[8] == 8:  # standby: ~960 ms idle after the clock frame
+                        self.event(f"UNSOLICITED: after clock frame (standby) -> {job['frame'].hex(' ')}")
+                        replies.append((job["frame"], ""))
+                    else:
+                        self.event(f"UNSOLICITED cancelled: not in standby (clock mode {payload[8]}), "
+                                   "the gaps are too short while running")
             elif kind == 0x02 and payload[0] & 0x80:
                 self.requests += 1
                 flag = payload[0]
@@ -440,6 +460,11 @@ class Session:
             if n <= 6 or n % 50 == 0:
                 self.event(f"poll {d} #{n}: NOT answered yet (no page received in this session)")
             return None
+        if kind == 0x01 and self.unsolicited and self.unsolicited["mode"] == "poll":
+            frame_out = self.unsolicited["frame"]
+            self.unsolicited = None
+            self.event(f"UNSOLICITED: poll {d} -> data instead of a poll reply: {frame_out.hex(' ')}")
+            return frame_out, ""
         job = self.write_job
         if kind == 0x01 and job and job["state"] == "pending":
             payload = self.reply_payload[dest]

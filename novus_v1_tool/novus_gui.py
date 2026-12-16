@@ -278,6 +278,7 @@ def main_page() -> None:
             data_in = ui.input("16 data bytes (hex)").classes("w-[34rem] font-mono")
             ui.button("Load current", on_click=lambda: load_current())
             ui.button("Write once ...", on_click=lambda: confirm_write()).props("color=red")
+            ui.button("Unsolicited (test) ...", on_click=lambda: confirm_unsolicited()).props("color=orange")
         write_state = ui.label().classes("font-mono")
 
     def load_current() -> None:
@@ -320,6 +321,44 @@ def main_page() -> None:
             with ui.row():
                 ui.button("Pause", on_click=lambda: (s.pause(sec, engine.now_ms()), dlg.close())).props("color=red")
                 ui.button("Cancel", on_click=dlg.close)
+        dlg.open()
+
+    def confirm_unsolicited() -> None:
+        s = engine.session
+        if not (engine.connected and s and 0x07 in s.mine):
+            ui.notify("Connect with accessory 07 first", type="negative")
+            return
+        if not engine.send:
+            ui.notify("Send is off", type="negative")
+            return
+        try:
+            data = bytes.fromhex(data_in.value)
+        except ValueError:
+            ui.notify("Data: 16 hex bytes", type="negative")
+            return
+        if len(data) != 16:
+            ui.notify(f"Data: 16 bytes needed, got {len(data)}", type="negative")
+            return
+        rec = rec_sel.value
+        frame = f"01 11 04 {rec:02x} {data.hex(' ')}"
+        standby = s.clock_payload is not None and s.clock_payload[8] == 8
+        polled = s.pages_by[0x07] > 0 or s.resume
+        with dialogs, ui.dialog() as dlg, ui.card():
+            ui.label(f"Unsolicited record {rec:02x} to the master (no request, no grant)").classes("font-bold")
+            ui.label(f"frame: {frame} ..").classes("font-mono")
+            ui.label("Success = the master forwards the record to the panel (02:04 page "
+                     f"{rec:02x}) or acts on it. Otherwise it is ignored.").classes("text-xs")
+            with ui.row():
+                b1 = ui.button("Instead of next poll reply (07 ticked)", on_click=lambda: (
+                    s.send_unsolicited("poll", 0x01, rec, data), dlg.close()))
+                b2 = ui.button("After next clock frame (standby only)", on_click=lambda: (
+                    s.send_unsolicited("gap", 0x01, rec, data), dlg.close())).props("color=orange")
+                ui.button("Cancel", on_click=dlg.close)
+            if not polled:
+                b1.disable()
+            if not standby:
+                b2.disable()
+                ui.label("gap mode needs standby (clock mode 8)").classes("text-xs")
         dlg.open()
 
     def confirm_leave() -> None:
