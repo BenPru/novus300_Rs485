@@ -304,7 +304,7 @@ def main_page() -> None:
                 s.power_on_tick = bool(e.value)
                 engine.event(f"power-on EWT tick {'ARMED' if e.value else 'disarmed'}")
             tick_sw.on_value_change(set_tick)
-        ui.label("Untested. Armed: the first scan poll to 07 after a bus silence (mains off/on) is answered "
+        ui.label("Tested 16.12.2026: the scan registers 07 but grants nothing (see reference). Armed: the first scan poll to 07 after a bus silence (mains off/on) is answered "
                  "with a write request 01 03 02 87 01 00 78 (page 00 = record a0), repeated on up to 2 more "
                  "scan polls. On grant 07 02 03 00 10: record a0 byte 1 = 02, then 07 answers its polls. "
                  "Answering the scan joins 07 even without a grant: keep the tool running (it acks 07's pages) "

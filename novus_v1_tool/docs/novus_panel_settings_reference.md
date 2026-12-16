@@ -448,7 +448,7 @@ GUI "Set mode" (record 00 + record 20), all with display and fans correct (user 
 So the mode numbers 1–6 and 8 of the integration's `TFT_MODES` are all confirmed for writing. Open: whether the panel itself also sets byte 8 ("last stage") to `05`/`06` for away/automatic (our record 20 does).
 
 
-### Planned: tick EWT-Klappe from the power-on scan (not yet tested)
+### Tick EWT-Klappe from the power-on scan: no grant (`gui_20261216-224900`)
 
 Idea: the power-on scan polls `07` even with EWT-Klappe unticked (3 fast polls, 20 ms apart, e.g. 289.39/289.41/289.43 s in `-181427`). Answer one of them with a write request for record a0 and set byte 1 to `02`. Then a mains power cycle (remote socket) gives `07` bus access from any state, without the panel.
 
@@ -463,6 +463,24 @@ Idea: the power-on scan polls `07` even with EWT-Klappe unticked (3 fast polls, 
 - Open: does the master grant during the scan at all? Does the tick take effect in the same start-up?
 - Answering the scan joins `07` even without a grant. Keep the tool running until the next mains reset.
 - Replay of `-181427` with the option armed: request at 289.39 s, repeated twice, no grant in the recording (of course), "WRITE FAILED" after 3 s.
+
+**Result (16.12.2026, EWT unticked, mains off ~17 s):**
+
+| Time | Bus |
+|---|---|
+| 118.38–118.59 s | scan polls `03` ×3 and `06` ×3, 19 ms apart (no answer) |
+| 118.606 s | poll `07`; our reply `01 03 02 87 01 00 78` (request page 00) |
+| 118.636 s | poll `07` again after **30 ms**; our request again. **No grant.** |
+| 118.666 s | scan goes on with `12` |
+| 119.64 s | panel dump: device mask **`b6`** (07 registered) |
+| 120.03 s | one page to `07`: page 00 = record a0 `00 32 00 dc 00 05 …` (EWT unticked); acked |
+| 120.16 / 134.90 s | clock mode 1 run 0, then run 1; fault `00`. `07` never polled again (none up to 187 s) |
+
+- Our own transmissions are not in the receive log (no echo from the converter). The master's timing shows that it got the reply: answered scan addresses get 2 polls 28–30 ms apart (`04`, `05`, `07` here), silent ones 3 polls 19 ms apart.
+- **The scan registers a replying address but does not grant writes.** After the scan the master sends `07` record a0 once. With byte 1 `00` (unticked), it does not poll `07` after that.
+- So a power cycle cannot tick EWT-Klappe by itself. `03` would very likely behave the same: it also gets only the scan polls.
+- What does work: with EWT-Klappe **ticked**, every power-on waits for `07` and grants its writes (see "Writing at power-on"). Keep it ticked and keep a responder running. After a stall (fault 97), a mains cycle with the responder running should bring the unit back (verified from standby in `-182954`, not yet from fault 97). Only the initial tick needs the panel.
+- `07` was registered (mask `b6`) by this test. Keep answering until the next mains reset.
 
 ## Comparison with the LED unit from issue #10
 
