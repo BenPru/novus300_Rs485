@@ -339,9 +339,13 @@ def main_page() -> None:
             ui.label(f"frame: 01 11 04 00 {data.hex(' ')} ..").classes("font-mono")
             ui.label("No request, no grant. The master ignored this in a poll slot; this tests the ~960 ms "
                      "standby gap. Success = clock mode changes.").classes("text-xs")
+            ui.label("As master to the panel: the panel takes record 00 like a forwarded write and wrote it "
+                     "back to the master ~100 s later on 16.12. (147.9 s -> 250.1 s).").classes("text-xs")
             with ui.row():
-                ui.button("Send", on_click=lambda: (
+                ui.button("Send to master 01", on_click=lambda: (
                     s.send_unsolicited("gap", 0x01, 0x00, mode_record(s.clock_payload, mode)), dlg.close())).props("color=orange")
+                ui.button("Send as master to panel 02", on_click=lambda: (
+                    s.send_unsolicited("gap", 0x02, 0x00, mode_record(s.clock_payload, mode)), dlg.close())).props("color=orange")
                 ui.button("Cancel", on_click=dlg.close)
         dlg.open()
 
