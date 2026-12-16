@@ -482,9 +482,22 @@ Idea: the power-on scan polls `07` even with EWT-Klappe unticked (3 fast polls, 
 - What does work: with EWT-Klappe **ticked**, every power-on waits for `07` and grants its writes (see "Writing at power-on"). Keep it ticked and keep a responder running. After a stall (fault 97), a mains cycle with the responder running should bring the unit back (verified from standby in `-182954`, not yet from fault 97). Only the initial tick needs the panel.
 - `07` was registered (mask `b6`) by this test. Keep answering until the next mains reset.
 
-### Planned: `03` with another type byte (not yet tested)
+### `03` with another type byte (`gui_20261216-231634`)
 
 Both `03` joins answered the scan with the panel-style reply `03 10` and got no poll after the scan. Poll-reply byte 2 looks like a device type (`10` panel, `06` fan slave, `01` defroster/accessory). The GUI card "03 type test" answers `03` with `03 01 00` or `03 06 08` from the next scan on (standby → on at the panel is enough) and acks its pages. If the master then polls `03` regularly, `03` would have a write slot without any panel setting. Expected: no change, since even `07` gets regular polls only once ticked. `03` is registered from its first answer: keep answering until a mains reset.
+
+**Result with `03 01 00` (16.12.2026, mains on at about 167.6 s):**
+
+| Time | Bus |
+|---|---|
+| 167.670 / 167.699 s | scan polls `03`, both answered with `03 01 00` (2 polls, so the master heard us) |
+| 168.92 s | device mask `3e` (03 registered) |
+| 169.002 s | **one** page to `03`: page 00 = record a0 `00 32 00 dc 00 05 …` |
+| 169.4 / 185.1 s | run 0, then run 1, fault `00` |
+| up to 206 s | no further poll or page to `03` |
+
+- **No regular poll slot**, as with `03 10`.
+- But the **type byte changes what the master sends**: as a panel (`03 10`) `03` got the full 16-page dump; as an accessory (`03 01 00`) only record a0, exactly what `07` got with the same reply type earlier tonight. So byte 2 of the scan reply really is a device type, and the master treats a type-01 device at `03` like the accessory at `07`.
 
 ## Comparison with the LED unit from issue #10
 
