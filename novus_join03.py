@@ -41,6 +41,7 @@ the master stalled ("Kommunikationsfehler Defroster"). Dry runs and replays as 1
 Procedure (Waveshare: Transfer Protocol = None, Max Interval 2 ms):
     1. Dry run, then at the panel: standby -> wait 10 s -> on. Expect 3 "would reply".
          python3 novus_join03.py 192.168.178.15 4196 --seconds 60
+       (without --seconds the script runs until Ctrl+C)
     2. Real run, same panel action:
          python3 novus_join03.py 192.168.178.15 4196 --send --seconds 300
        Joined = the master keeps polling 03 after the scan and sends pages to 03.
@@ -202,6 +203,9 @@ class Session:
         self.requests = 0
         self.fan_total = 0
         self.quiet_seconds = 0
+        self.clock_total = 0
+        self.frames_total = 0
+        self.silent_seconds = 0
 
     def polls_of(self, a: int) -> int:
         return self.stats[f"{a:02x}:01"]
@@ -210,14 +214,29 @@ class Session:
         """Once per second: status line, and the error-093 watchdog."""
         fan = self.stats["04:01"] + self.stats["05:01"]
         fan_new, self.fan_total = fan - self.fan_total, fan
+        clock = self.stats["00:00"]
+        clock_new, self.clock_total = clock - self.clock_total, clock
+        frames = sum(self.stats.values())
+        frames_new, self.frames_total = frames - self.frames_total, frames
         if print_status:
             per = " ".join(f"{a:02x}={self.polls_of(a)}/{self.pages_by[a]}" for a in self.addrs)
             print(f"{now:10.1f} ms  bus: {sum(self.stats.values())} frames, clock {self.last_clock}, "
                   f"polls/pages {per}, fan polls/s {fan_new}, discarded bytes: {self.frames.discarded}",
                   file=sys.stderr, flush=True)
-        # Fan modules 04/05 are polled ~12x/s while the unit runs or starts. None for
-        # 10 s while the clock says it is not in standby = the 093 hang seen on 2026-12-15.
-        self.quiet_seconds = 0 if fan_new or self.state is None or self.state[0] == 8 else self.quiet_seconds + 1
+        # A silent bus means the unit is switched off (mains), not stuck.
+        if frames_new:
+            if self.silent_seconds >= 3:
+                self.event(f"bus active again after {self.silent_seconds} s of silence")
+            self.silent_seconds = 0
+        else:
+            self.silent_seconds += 1
+            if self.silent_seconds == 3:
+                self.event("bus silent for 3 s (unit switched off at the mains?)")
+        # Fan modules 04/05 are polled ~20x/s while the unit runs or starts. None for 10 s
+        # while the clock broadcast still arrives and says it is not in standby = the 093
+        # hang seen on 2026-12-15. Without clock frames the bus is dead (mains off): no warning.
+        stuck = not fan_new and clock_new and self.state is not None and self.state[0] != 8
+        self.quiet_seconds = self.quiet_seconds + 1 if stuck else 0
         if self.quiet_seconds == 10:
             self.event("WARNING: fan modules 04/05 not polled for 10 s although the unit is not in "
                        "standby - master start-up may be stuck (error 093). Stop, mains reset, dry-run check.")
@@ -384,10 +403,11 @@ def replay(args, addrs: list[int]) -> None:
     event(f"replay of {args.replay} as {','.join(f'{a:02x}' for a in addrs)} (nothing is sent)")
     next_tick = 1000.0
     for t, data in read_recording(args.replay):
-        clock["now"] = t
         while t >= next_tick:
+            clock["now"] = next_tick
             session.tick(next_tick, False)
             next_tick += 1000
+        clock["now"] = t
         for _, label in session.feed(data, t, t):
             if label:
                 event("would send: " + label)
@@ -426,7 +446,7 @@ def live(args, addrs: list[int]) -> None:
               f"do standby -> on at the panel now")
         last_status = 0.0
         first = True
-        while not stop and now_ms() < args.seconds * 1000:
+        while not stop and (args.seconds is None or now_ms() < args.seconds * 1000):
             if now_ms() - last_status >= 1000:
                 last_status = now_ms()
                 session.tick(last_status, True)
@@ -466,7 +486,8 @@ def main() -> None:
     ap.add_argument("host", nargs="?")
     ap.add_argument("port", type=int, nargs="?")
     ap.add_argument("--send", action="store_true", help="really answer on the bus (default: dry run)")
-    ap.add_argument("--seconds", type=float, default=60)
+    ap.add_argument("--seconds", type=float, default=None,
+                    help="stop after this many seconds (default: run until Ctrl+C)")
     ap.add_argument("--addr", default="03",
                     help="bus address(es) to join, hex, comma separated, or 'all'; only the scan "
                          "addresses 03 06 07 12-17 are allowed, and 12-17 not with --send (default 03)")
