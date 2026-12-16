@@ -32,7 +32,7 @@ import time
 
 from nicegui import ui
 
-from novus_join03 import MODES, RECORD, Session, fault_text, mask_addresses, mode_record, out_path
+from novus_join03 import MODES, RECORD, Session, fault_text, mask_addresses, mode_fan_record, mode_record, out_path
 
 # page -> record: record = (page + K[dest]) & 0xff
 RECORD_OFFSET = {0x01: 0x00, 0x02: 0x00, 0x03: 0xA0, 0x07: 0xA0, 0x06: 0x90, 0x05: 0x80, 0x04: 0x20}
@@ -234,8 +234,9 @@ def main_page() -> None:
         ui.label("Mode (record 00, as 07, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
+            also_fan = ui.checkbox("also record 20 (switch fans at once)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
-        ui.label("Seen from the panel: 1, 4, 8 and 0 (on from standby). 2, 3, 5, 6 not seen yet.").classes("text-xs")
+        ui.label("Seen from the panel: 1, 2, 4, 8 and 0 (on from standby). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
     with ui.card().classes("w-full"):
         ui.label("Write one record (as 07, to the master 01)").classes("font-bold")
@@ -280,6 +281,8 @@ def main_page() -> None:
             return
         mode = mode_sel.value
         data = mode_record(s.clock_payload, mode)
+        rec20 = engine.records.get(0x20)
+        fan = mode_fan_record(rec20["data"], mode) if (rec20 and also_fan.value) else None
         req_page = 0x60  # record 00 in 07's numbering
         flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
         with ui.dialog() as dlg, ui.card():
@@ -289,10 +292,22 @@ def main_page() -> None:
             ui.label("expected grant: 07 02 03 60 10").classes("font-mono")
             ui.label(f"data frame: 01 11 04 00 {data.hex(' ')}").classes("font-mono")
             ui.label("time bytes = bus clock now (binary), so the unit's clock is not changed").classes("text-xs")
+            if fan:
+                ui.label("then record 20 (fan slave switches at once):").classes("font-bold")
+                ui.label("poll reply: c7 .. (page 80), expected grant: 07 02 03 80 10").classes("font-mono")
+                ui.label(f"data frame: 01 11 04 20 {fan.hex(' ')}").classes("font-mono")
+                ui.label("changed: " + (", ".join(f"byte {i + 1}: {a:02x}->{b:02x}" for i, (a, b)
+                         in enumerate(zip(rec20["data"], fan)) if a != b) or "none")).classes("font-mono")
+
+            def go() -> None:
+                now = engine.now_ms()
+                s.request_write(0x07, req_page, 0x01, 0x00, mode_record(s.clock_payload, mode), now)
+                if fan:
+                    s.request_write(0x07, 0x80, 0x01, 0x20, fan, now, queue=True)
+                dlg.close()
+
             with ui.row():
-                ui.button("Set mode", on_click=lambda: (
-                    s.request_write(0x07, req_page, 0x01, 0x00, mode_record(s.clock_payload, mode), engine.now_ms()),
-                    dlg.close())).props("color=red")
+                ui.button("Set mode", on_click=go).props("color=red")
                 ui.button("Cancel", on_click=dlg.close)
         dlg.open()
 

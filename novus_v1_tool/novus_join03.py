@@ -147,6 +147,18 @@ def mode_record(clock: bytes, mode: int) -> bytes:
     return bytes((0x02, s, mi, h, wd, d, mo, y) + tail) + bytes(6)
 
 
+def mode_fan_record(rec20: bytes, mode: int) -> bytes:
+    """Record 20 (copy of the fan slave's p00) with the mode set, for an immediate switch: byte 1 =
+    mode (for 0 = on: the last stage, byte 8), byte 8 = mode for 1-6, filter reset bit (byte 4 bit 0)
+    cleared. Seen 16.12.2026: the master passes byte 1 to the fan slave at once, byte 8 not."""
+    d = bytearray(rec20)
+    d[0] = d[7] if mode == 0 else mode
+    if 1 <= mode <= 6:
+        d[7] = mode
+    d[3] &= 0xFE
+    return bytes(d)
+
+
 def mask_addresses(mask: int) -> str:
     return " ".join(f"{bit:02x}" for bit in range(8) if mask >> bit & 1) or "none"
 
@@ -245,6 +257,7 @@ class Session:
         self.reply_payload = {a: (poll_reply if poll_reply is not None else bytes((a, 0x10))) for a in addrs}
         self.frame_hook = None  # optional callable(frame, now) for every frame (GUI)
         self.write_job: dict | None = None  # one pending write, see request_write()
+        self.write_queue: list[dict] = []  # further writes, started one by one after each "sent"
         self.addrs = addrs
         self.ack_only = ack_only  # answer pages only, never polls (accessory ack mode)
         self.send = send
@@ -272,16 +285,29 @@ class Session:
     def polls_of(self, a: int) -> int:
         return self.stats[f"{a:02x}:01"]
 
-    def request_write(self, writer: int, req_page: int, dest: int, data_page: int, data: bytes, now: float) -> None:
+    def request_write(self, writer: int, req_page: int, dest: int, data_page: int, data: bytes, now: float,
+                      queue: bool = False) -> None:
         """Queue one write: at the next poll of `writer` set the 0x80 flag with req_page (writer's own
         numbering); on the matching grant send `data` (16 bytes) to `dest` as page data_page
         (destination's numbering). States: pending -> requested -> sent, or failed."""
         if writer not in self.mine or len(data) != 16:
             raise ValueError("writer must be one of our addresses and data 16 bytes")
-        self.write_job = dict(state="pending", writer=writer, req_page=req_page, dest=dest,
-                              data_page=data_page, data=bytes(data), t=now)
+        job = dict(state="pending", writer=writer, req_page=req_page, dest=dest,
+                   data_page=data_page, data=bytes(data), t=now)
+        if queue:
+            self.write_queue.append(job)
+            self.event(f"WRITE queued after the current one: request page {req_page:02x}, then page "
+                       f"{data_page:02x} to {dest:02x}: {data.hex(' ')}")
+            return
+        self.write_queue.clear()
+        self.write_job = job
         self.event(f"WRITE queued: as {writer:02x}, request page {req_page:02x}, then page {data_page:02x} "
                    f"to {dest:02x}: {data.hex(' ')}")
+
+    def _drop_queue(self) -> None:
+        if self.write_queue:
+            self.event(f"WRITE: {len(self.write_queue)} queued write(s) dropped")
+            self.write_queue.clear()
 
     def tick(self, now: float, print_status: bool) -> None:
         """Once per second: status line, write timeouts and the error-093 watchdog."""
@@ -289,6 +315,7 @@ class Session:
         if job and job["state"] in ("pending", "requested") and now - job["t"] > 3000:
             self.event(f"WRITE FAILED: no {'poll' if job['state'] == 'pending' else 'grant'} within 3 s")
             job.update(state="failed", t=now)
+            self._drop_queue()
         fan = self.stats["04:01"] + self.stats["05:01"]
         fan_new, self.fan_total = fan - self.fan_total, fan
         clock = self.stats["00:00"]
@@ -413,8 +440,12 @@ class Session:
                 data_frame = build(job["dest"], 0x04, bytes((job["data_page"],)) + job["data"])
                 job.update(state="sent", t=now)
                 self.event(f"WRITE: grant {frame.hex(' ')} -> data {data_frame.hex(' ')}")
+                if self.write_queue:  # next write goes into the next poll reply
+                    self.write_job = self.write_queue.pop(0)
+                    self.write_job["t"] = now
                 return data_frame, ""
             job.update(state="failed", t=now)
+            self._drop_queue()
             self.event(f"WRITE FAILED: unexpected grant {frame.hex(' ')}, expected page {job['req_page']:02x}")
             return None
         if kind == 0x01:

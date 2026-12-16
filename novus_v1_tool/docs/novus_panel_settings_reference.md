@@ -361,7 +361,22 @@ Mode 2 (stage 2) written as `07`; the fans changed to stage 2 after a while, wit
 - The master accepts a record-00 write from `07`, but passes only the last stage to the fan slave. The running mode (fan p00 byte 1) is set only when **the panel** writes record 00, as in all earlier panel writes (fan slave changed within 40 ms).
 - The panel picked the new mode up from the forwarded record and wrote it back about 100 s later by itself. Unknown whether this delay is a fixed panel cycle.
 - Comparison from the panel in the same session: stage 1 at 542.08 s and stage 2 at 597.89 s, each `04:04 p00` bytes 1 **and** 8 changed 37 ms later, fans react at once (watt meter). The fans followed our write too (stage 2 from 250 s), the watt meter only lagged.
-- Faster candidate: write **record 20** (fan p00 copy, bytes 1 and 8 = mode) to the master. The filter reset shows that a record-20 write from the panel reaches the fan slave directly. Not tried yet.
+- Faster route: write **record 20** (fan p00 copy) to the master, see below.
+
+### Record-20 write from `07`: fans switch at once (same session, 1231 s)
+
+Record 20 = current fan p00 copy with bytes 1 and 8 set to `01` (stage 1); request `c7 01 00` (page 80), grant `07:03 80 10`, data `01 11 04 20 01 01 5a 00 7f 00 00 01 00 20 00 00 01 01 00 00`.
+
+| Time | Frames | Meaning |
+|---|---|---|
+| 1231.13 s | `07:01` → `01:02 c7 01 00` | request |
+| 1231.16 s | `07:03 80 10` → `01:04 p20 …` | grant, our record 20 |
+| 1231.23 s | `02:04 p20` byte 1 `02` → `01` | master forwards record 20 to the panel |
+| 1235.51 s | `04:04 p00` byte 1 `02` → `01` | fan slave on its next p00 slot; fans slowed down at once (user check) |
+
+- The master takes **byte 1** (mode) from record 20 and sends it to the fan slave. **Byte 8 (last stage) stayed `02`**, and the clock frame stayed at mode 2, so the **panel display stayed at stage 2**.
+- So the two records split the job: record 00 sets the master's mode (clock frame, panel display, fan byte 8); record 20 sets the running mode of the fan slave (byte 1). The panel writes only record 00 and the master then sets both fan bytes; a writer at `07` needs both writes.
+- `novus_gui.py` therefore writes record 00 and then record 20 for a mode change (second write queued, started in the next poll after the first grant).
 
 
 ## Comparison with the LED unit from issue #10
