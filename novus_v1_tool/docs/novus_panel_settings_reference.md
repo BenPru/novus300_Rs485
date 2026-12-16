@@ -457,9 +457,11 @@ EWT-Klappe ticked on the panel at 219 s (panel write `d2` = record a0), unit run
 | 3 s (303.4 s) | 3 | after the first miss, one poll every **1.03 s** | 7.0/s at once, fault `00` |
 | 6 s (366.5 s) | 6 | same | 7.0/s, fault `00` |
 | 9 s (441.5 s) | 9 | same | 7.4/s, fault `00` |
+| **12 s** (656.8 s) | 11, then **fault 97** at 667.2 s | same | `07`, `04`, `05` no longer polled; only clock + `02` (about 22/s each), clock still mode 1 run 1 with fault byte `61` |
 
-- After a missed poll the master drops `07` to a 1.03 s retry poll and keeps the rest of the cycle running. Fault 97 came after about 11 misses in `ack07_0100` (about 11 s).
-- **A responder restart must stay under about 10 s;** 9 s was fine. A service restart (a few seconds) fits; a host reboot does not, and then needs a mains cycle with the responder running.
+- After a missed poll the master **polls only `07`**, once every 1.03 s: no clock frames, no panel or fan polls (9 s pause: 10 polls to `07`, nothing else but one late frame of each). The whole bus waits for `07`, as at power-on.
+- After 11 misses (first miss + 10 retries, about 10.3 s) it gives up: fault 97, and from then on only the clock and the panel are polled. `04`/`05` are no longer served (the GUI's "093" watchdog fires 10 s later). Same as `ack07_0100`.
+- **A responder restart must stay under about 10 s;** 9 s was fine, 12 s gave fault 97. Even a short outage freezes the bus for its duration. A service restart (a few seconds) fits; a host reboot does not, and then needs a mains cycle with the responder running.
 
 ### Tick EWT-Klappe from the power-on scan: no grant (`gui_20261216-224900`)
 
