@@ -281,12 +281,33 @@ def main_page() -> None:
                     ui.notify("Connect first", type="negative")
                     arm_sw.value = False
                     return
+                if not e.value and s.power_on_mode is None:
+                    return  # switched off by refresh() after it fired
                 s.power_on_mode = arm_mode.value if e.value else None
                 engine.event(f"power-on mode request {'ARMED: mode ' + str(arm_mode.value) if e.value else 'disarmed'}")
             arm_sw.on_value_change(set_arm)
         ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) requests record 00 with "
                  "'on' (mode 0, host time); once the clock shows run 1, the stage is written as record 00 + 20 "
                  "(otherwise the panel shows off). Needs Send on.").classes("text-xs")
+        with ui.row().classes("items-end"):
+            tick_sw = ui.switch("At next power-on: tick EWT-Klappe (in the scan)")
+
+            def set_tick(e) -> None:
+                s = engine.session
+                if not s:
+                    ui.notify("Connect first", type="negative")
+                    tick_sw.value = False
+                    return
+                if s.power_on_tick == bool(e.value):
+                    return  # switched off by refresh() after it fired
+                s.power_on_tick = bool(e.value)
+                engine.event(f"power-on EWT tick {'ARMED' if e.value else 'disarmed'}")
+            tick_sw.on_value_change(set_tick)
+        ui.label("Untested. Armed: the first scan poll to 07 after a bus silence (mains off/on) is answered "
+                 "with a write request 01 03 02 87 01 00 78 (page 00 = record a0), repeated on up to 2 more "
+                 "scan polls. On grant 07 02 03 00 10: record a0 byte 1 = 02, then 07 answers its polls. "
+                 "Answering the scan joins 07 even without a grant: keep the tool running (it acks 07's pages) "
+                 "until the next mains reset. Needs Send on; can be combined with the power-on mode.").classes("text-xs")
         ui.label("Written from 07 and confirmed: 1-6 and 8; 0 = on (only from standby/off). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
     with ui.card().classes("w-full"):
@@ -515,6 +536,10 @@ def main_page() -> None:
                            f"fault {fault_text(fault)}   send {'ON' if engine.send else 'off'}")
             rates.text = "polls/s: " + "  ".join(f"{a}={n}" for a, n in sorted(engine.rates.items()))
             job = s.write_job
+            if tick_sw.value and not s.power_on_tick:
+                tick_sw.value = False  # fired (or new session)
+            if arm_sw.value and s.power_on_mode is None:
+                arm_sw.value = False
             write_state.text = (f"write: {job['state']} (record {job['data_page']:02x})" if job else "write: none")
         now = engine.now_ms()
         rows = []

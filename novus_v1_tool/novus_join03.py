@@ -167,6 +167,15 @@ def mode_record_now(mode: int) -> bytes:
     return bytes((0x02, t.tm_sec, t.tm_min, t.tm_hour, t.tm_wday, t.tm_mday, t.tm_mon, t.tm_year % 100) + tail) + bytes(6)
 
 
+A0_DEFAULT = bytes.fromhex("02 32 00 dc 00 05") + bytes(10)  # record a0 as seen 16.12.2026, EWT-Klappe ticked
+
+
+def ewt_record(cur: bytes | None, ticked: bool) -> bytes:
+    """Record a0 (accessory setup) with byte 1 = 02 (EWT-Klappe ticked) or 00 (unticked)."""
+    cur = cur if cur and len(cur) == 16 else A0_DEFAULT
+    return bytes((0x02 if ticked else 0x00,)) + cur[1:]
+
+
 def mask_addresses(mask: int) -> str:
     return " ".join(f"{bit:02x}" for bit in range(8) if mask >> bit & 1) or "none"
 
@@ -262,6 +271,7 @@ class Session:
         self.pause_until = 0.0  # test: answer nothing (polls, pages, grants) until this time (ms)
         self.pause_missed = 0
         self.power_on_mode: int | None = None  # armed: wake with mode 0 at power-on, then set this stage (0 = none)
+        self.power_on_tick = False  # armed: tick EWT-Klappe (record a0) from a power-on scan poll to us
         self.after_on_stage: int | None = None  # stage to set once the clock shows run 1 after the power-on wake
         self.after_silence = False
         self.last_rx = None
@@ -485,6 +495,21 @@ class Session:
             slow = self.last_poll_t is not None and now - self.last_poll_t > 500
             self.slow_polls += slow
             self.last_poll_t = now
+            busy = self.write_job is not None and self.write_job["state"] in ("pending", "requested")
+            # after a silence the first polls to us are the fast power-on scan (03, 06, 07, 12-17,
+            # polled even with EWT unticked): ask to write record a0 with EWT ticked in it
+            if self.after_silence and self.power_on_tick and not slow and not busy:
+                self.power_on_tick = False
+                data = ewt_record(self.tracker.pages.get(0x02, {}).get(0xA0), True)
+                self.event("POWER-ON SCAN: poll to us after a silence, requesting EWT-Klappe tick "
+                           "(record a0 byte 1 = 02, up to 3 scan polls)")
+                self.request_write(dest, (0xA0 + 0x60) & 0xFF, 0x01, 0xA0, data, now)
+                self.write_job.update(tick=True, retries=2)
+            job = self.write_job
+            if job and job["state"] == "requested" and job.get("retries", 0) > 0 and now - job["t"] < 3000:
+                job["retries"] -= 1  # polled again instead of granted: ask again in this reply
+                job["state"] = "pending"
+                self.event(f"WRITE: poll {d} again without a grant, repeating the request")
             # after a silence, wait for the first poll that is not part of the fast power-on scan
             if self.after_silence and slow:
                 self.after_silence = False
@@ -526,6 +551,9 @@ class Session:
                 data_frame = build(job["dest"], 0x04, bytes((job["data_page"],)) + job["data"])
                 job.update(state="sent", t=now)
                 self.event(f"WRITE: grant {frame.hex(' ')} -> data {data_frame.hex(' ')}")
+                if job.get("tick") and not self.resume:
+                    self.resume = True  # EWT now ticked: we are the accessory, answer its polls
+                    self.event("POWER-ON SCAN: EWT-Klappe tick granted and sent - answering 07 polls from now on")
                 if self.write_queue:  # next write goes into the next poll reply
                     self.write_job = self.write_queue.pop(0)
                     self.write_job["t"] = now

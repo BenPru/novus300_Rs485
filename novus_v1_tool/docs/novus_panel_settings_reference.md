@@ -448,6 +448,22 @@ GUI "Set mode" (record 00 + record 20), all with display and fans correct (user 
 So the mode numbers 1–6 and 8 of the integration's `TFT_MODES` are all confirmed for writing. Open: whether the panel itself also sets byte 8 ("last stage") to `05`/`06` for away/automatic (our record 20 does).
 
 
+### Planned: tick EWT-Klappe from the power-on scan (not yet tested)
+
+Idea: the power-on scan polls `07` even with EWT-Klappe unticked (3 fast polls, 20 ms apart, e.g. 289.39/289.41/289.43 s in `-181427`). Answer one of them with a write request for record a0 and set byte 1 to `02`. Then a mains power cycle (remote socket) gives `07` bus access from any state, without the panel.
+
+| Step | Frame |
+|---|---|
+| poll reply with request (07 page 00 = record a0) | `01 03 02 87 01 00 78` |
+| expected grant | `07 02 03 00 10` |
+| data | `01 11 04 a0 02 32 00 dc 00 05 00 00 00 00 00 00 00 00 00 00 a3` |
+
+- GUI "At next power-on: tick EWT-Klappe (in the scan)". The request goes into the first poll to `07` after a bus silence of more than 3 s and is repeated on the next 2 scan polls. Once the grant arrives, the tool answers `07` polls (resume).
+- `07` rather than `03`: same numbering (page 00 = record a0), and only the one address we keep answering anyway. Fallback if the scan gets no grant: `03` (`01 02 02 83 10 6c`), which must then also ack its pages until a mains reset.
+- Open: does the master grant during the scan at all? Does the tick take effect in the same start-up?
+- Answering the scan joins `07` even without a grant. Keep the tool running until the next mains reset.
+- Replay of `-181427` with the option armed: request at 289.39 s, repeated twice, no grant in the recording (of course), "WRITE FAILED" after 3 s.
+
 ## Comparison with the LED unit from issue #10
 
 Source: the passive recordings attached to [BenPru/novus300_Rs485#10](https://github.com/BenPru/novus300_Rs485/issues/10). That unit is a first-generation Novus 300 with an LED panel, a fan slave `04`, no `05`, and the same XOR framing. The files used are `fan.stages.json`, `boost-extract-supply.json`, `XOR.write.json`, `boost.json` and `boost-expiry-stage2.json`, recorded 26.11.–05.12.2026.
