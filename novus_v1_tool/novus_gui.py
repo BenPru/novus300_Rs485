@@ -268,6 +268,7 @@ def main_page() -> None:
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
             also_fan = ui.checkbox("also record 20 (switch fans at once; not for 0/8)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
+            ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange")
         ui.label("Seen from the panel: 1, 2, 4, 8 and 0 (on from standby). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
     with ui.card().classes("w-full"):
@@ -320,6 +321,27 @@ def main_page() -> None:
                      "(clears it at once).")
             with ui.row():
                 ui.button("Pause", on_click=lambda: (s.pause(sec, engine.now_ms()), dlg.close())).props("color=red")
+                ui.button("Cancel", on_click=dlg.close)
+        dlg.open()
+
+    def confirm_mode_gap() -> None:
+        s = engine.session
+        if not (engine.connected and s and engine.send):
+            ui.notify("Connect and switch Send on first", type="negative")
+            return
+        if s.clock_payload is None or s.clock_payload[8] != 8:
+            ui.notify("Only in standby (clock mode 8)", type="negative")
+            return
+        mode = mode_sel.value
+        data = mode_record(s.clock_payload, mode)
+        with dialogs, ui.dialog() as dlg, ui.card():
+            ui.label(f"Unsolicited record 00, mode {mode} = {MODES[mode]}, after the next clock frame").classes("font-bold")
+            ui.label(f"frame: 01 11 04 00 {data.hex(' ')} ..").classes("font-mono")
+            ui.label("No request, no grant. The master ignored this in a poll slot; this tests the ~960 ms "
+                     "standby gap. Success = clock mode changes.").classes("text-xs")
+            with ui.row():
+                ui.button("Send", on_click=lambda: (
+                    s.send_unsolicited("gap", 0x01, 0x00, mode_record(s.clock_payload, mode)), dlg.close())).props("color=orange")
                 ui.button("Cancel", on_click=dlg.close)
         dlg.open()
 
