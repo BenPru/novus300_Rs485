@@ -62,6 +62,10 @@ master then polls the address regularly (a poll slot = a way to request writes l
     3. If a fault code appears or 04/05 stop being polled: untick EWT-Klappe (clears it at once).
     4. End: FIRST untick EWT-Klappe at the panel, THEN Ctrl+C. Afterwards mains reset and a dry
        run check as above, in case the master kept 07 registered.
+Result 16.12.2026 (ack07): the acks were accepted (16 full dumps to 07), then the master polled
+07 once a second, 11 times; unanswered -> fault 97. --poll-reply HEX also answers those polls,
+to test candidate replies, e.g. --poll-reply '07 01 00' (module style, like the defroster's
+05 01 00) or '07 10' (panel style). Same procedure; untick EWT-Klappe if fault 97 appears.
 
 Logs: <out>.log (all received chunks, novus_timing.py format), <out>.txt (events) and
 <out>.pages (every page sent to a joined address, plus first sight and changes of all other
@@ -211,8 +215,12 @@ class PageTracker:
 class Session:
     """The bus logic, shared by live mode and --replay."""
 
-    def __init__(self, addrs: list[int], send: bool, event, pages_out=None, ack_only: bool = False) -> None:
+    def __init__(self, addrs: list[int], send: bool, event, pages_out=None, ack_only: bool = False,
+                 poll_reply: bytes | None = None) -> None:
         self.mine = {a: build(0x01, 0x02, bytes((a, 0x10))) for a in addrs}  # poll replies
+        if poll_reply is not None:  # --poll-reply: custom reply payload for the single ack-only address
+            self.mine = {addrs[0]: build(0x01, 0x02, poll_reply)}
+        self.poll_reply = poll_reply
         self.addrs = addrs
         self.ack_only = ack_only  # answer pages only, never polls (accessory ack mode)
         self.send = send
@@ -338,7 +346,7 @@ class Session:
         dest, _, kind = frame[:3]
         d = f"{dest:02x}"
         n = self.polls_of(dest)
-        if kind == 0x01 and self.ack_only:
+        if kind == 0x01 and self.ack_only and self.poll_reply is None:
             if n <= 6 or n % 50 == 0:
                 self.event(f"poll {d} #{n}: NOT answered (--ack-only)")
             return None
@@ -357,7 +365,7 @@ class Session:
                        + ("  <-- GRANT although we never requested one" if kind == 0x03 else ""))
             return None
         if kind == 0x04 or n <= 6 or n % 50 == 0:
-            label += f"  (page #{self.pages_by[dest]})" if self.ack_only else f"  (poll #{n})"
+            label += f"  (page #{self.pages_by[dest]})" if self.ack_only and kind == 0x04 else f"  (poll #{n})"
             return reply, label
         return reply, ""
 
@@ -439,7 +447,7 @@ def replay(args, addrs: list[int]) -> None:
         if ev:
             ev.write(line + "\n")
 
-    session = Session(addrs, False, event, pages, args.ack_only)
+    session = Session(addrs, False, event, pages, args.ack_only, args.poll_reply_bytes)
     event(f"replay of {args.replay} as {','.join(f'{a:02x}' for a in addrs)} (nothing is sent)")
     next_tick = 1000.0
     for t, data in read_recording(args.replay):
@@ -481,9 +489,12 @@ def live(args, addrs: list[int]) -> None:
             ev.write(line + "\n")
             ev.flush()
 
-        session = Session(addrs, args.send, event, pages, args.ack_only)
-        event(f"connected as {me}, mode {'SEND' if args.send else 'DRY RUN (nothing is sent)'}"
-              f"{', ACK-ONLY (page acks only, polls never answered)' if args.ack_only else ''}; "
+        session = Session(addrs, args.send, event, pages, args.ack_only, args.poll_reply_bytes)
+        mode_extra = ""
+        if args.ack_only:
+            mode_extra = (f", ACK-ONLY + poll reply {session.mine[addrs[0]].hex(' ')}" if args.poll_reply_bytes
+                          else ", ACK-ONLY (page acks only, polls never answered)")
+        event(f"connected as {me}, mode {'SEND' if args.send else 'DRY RUN (nothing is sent)'}{mode_extra}; "
               f"do standby -> on at the panel now")
         last_status = 0.0
         first = True
@@ -529,6 +540,9 @@ def main() -> None:
     ap.add_argument("--send", action="store_true", help="really answer on the bus (default: dry run)")
     ap.add_argument("--ack-only", action="store_true",
                     help="accessory ack mode: only ack pages to --addr 06 or 07, never answer polls")
+    ap.add_argument("--poll-reply", metavar="HEX",
+                    help="with --ack-only: also answer polls with this reply payload, 2 or 3 bytes, first "
+                         "byte = the address without flags, e.g. '07 01 00' (sent as 01 03 02 07 01 00 xx)")
     ap.add_argument("--seconds", type=float, default=None,
                     help="stop after this many seconds (default: run until Ctrl+C)")
     ap.add_argument("--addr", default="03",
@@ -545,6 +559,20 @@ def main() -> None:
                  "group; answering there stalled the master (defroster fault). Dry run or --replay only.")
     if args.ack_only and (len(addrs) != 1 or addrs[0] not in (0x06, 0x07)):
         ap.error("--ack-only needs exactly one accessory address: --addr 07 (EWT-Klappe) or 06 (Heizregister)")
+    args.poll_reply_bytes = None
+    if args.poll_reply is not None:
+        if not args.ack_only:
+            ap.error("--poll-reply only works together with --ack-only")
+        try:
+            pr = bytes.fromhex(args.poll_reply)
+        except ValueError:
+            ap.error("--poll-reply: hex bytes, e.g. '07 01 00'")
+        if len(pr) not in (2, 3):
+            ap.error("--poll-reply: 2 or 3 bytes (panel style '07 10' or module style '07 01 00')")
+        if pr[0] != addrs[0]:
+            ap.error(f"--poll-reply: first byte must be the address {addrs[0]:02x} with no flags "
+                     "(0x80 would request a write, bits 3-6 a page)")
+        args.poll_reply_bytes = pr
     if args.replay:
         if args.send:
             ap.error("--send cannot be combined with --replay")
