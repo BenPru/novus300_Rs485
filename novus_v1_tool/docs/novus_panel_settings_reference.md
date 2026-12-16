@@ -343,6 +343,25 @@ Done with `novus_gui.py`, EWT-Klappe ticked, `07` answering polls with `07 01 00
 
 **Mode writes (record 00, next test).** The panel's own mode writes all have the same shape: `02 s m h wd d m y <mode> 01 00 00 00 00 00 00`, time in binary (not BCD, unlike the clock frame). Mode values seen: `01` stage 1, `04` boost, `08` standby; switching on from standby is `00 00` in bytes 9–10. `novus_join03.mode_record()` builds this from the last clock broadcast, so the clock is rewritten with its current value. Request `b7 01 00` (page 60), expected grant `07:03 60 10`, data page `00`. Stages 2/3, away (5) and automatic (6) are expected from the integration's mode numbers but not yet seen from the panel.
 
+### First mode write from `07`: works, but only via the panel (`gui_20261216-165834`, 16.12.2026)
+
+Mode 2 (stage 2) written as `07`; the fans changed to stage 2 after a while, without anyone touching the panel (user check):
+
+| Time | Frames | Meaning |
+|---|---|---|
+| 147.87 s | `07:01` → `01:02 b7 01 00` | our request (page 60) |
+| 147.90 s | `07:03 60 10` → `01:04 p00 02 36 01 11 02 10 0c 1a 02 01 00 …` | grant, our record 00 (17:01:54, mode 2) |
+| 147.97 s | `02:04 p00` = our record | master forwards record 00 to the panel |
+| 148.11 s | clock: mode **2**, run 1 | master takes the mode at once |
+| 150.45 s | `04:04 p00` byte 8 `01` → `02` | fan slave: only the **last stage** changes, **byte 1 (mode) stays `01`** |
+| 161.47 s | `02:04 p20` byte 8 `01` → `02` | panel gets the fan-slave copy |
+| 250.11 s | `01:02 82 10` → `02:03 00 10` → `01:04 p00 02 23 03 11 … 02 01` | **the panel writes record 00 itself**, mode 2 (17:03:35) |
+| 250.19 s | `04:04 p00` byte 1 `01` → `02` | fan slave switches to stage 2 (+40 ms) |
+
+- The master accepts a record-00 write from `07`, but passes only the last stage to the fan slave. The running mode (fan p00 byte 1) is set only when **the panel** writes record 00, as in all earlier panel writes (fan slave changed within 40 ms).
+- The panel picked the new mode up from the forwarded record and wrote it back about 100 s later by itself. Unknown whether this delay is a fixed panel cycle.
+- Faster candidate: write **record 20** (fan p00 copy, bytes 1 and 8 = mode) to the master. The filter reset shows that a record-20 write from the panel reaches the fan slave directly. Not tried yet.
+
 
 ## Comparison with the LED unit from issue #10
 
