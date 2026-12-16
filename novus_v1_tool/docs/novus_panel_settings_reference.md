@@ -392,6 +392,14 @@ Record a0 = `00 32 00 dc 00 05 00 …` (byte 1 `02` → `00`, EWT-Klappe not pre
 - Unlike unticking on the panel, the master sends **no** 16 × 16-page dump to `07`: it drops `07` at once. Fault code `00` throughout, `04`/`05` polled normally (about 10/s each).
 - So a writer at `07` can leave the bus cleanly by itself. Ticking needs the panel (or another writer), because `07` is only polled while ticked.
 
+### Mode write with both records, and data without a grant (`gui_20261216-175444`, 16.12.2026)
+
+**Mode 1 as record 00 + record 20 (GUI "Set mode"):** request `b7` → grant `07:03 60 10` → record 00 (mode `01 01`) at 118.72 s; next poll request `c7` → grant `07:03 80 10` → record 20 (bytes 1 and 8 = `01`) at 118.92 s. Panel record 20 `1:02>01 8:02>01` at 118.99 s, clock mode 1 at 119.13 s, fan slave p00 bytes 1 and 8 at 122.37 s (its next p00 slot). Display and fans switched at once (user check). This is the complete mode write for a writer at `07`.
+
+**Unsolicited data (no request, no grant):** at 188.11 s `07` answered a poll with `01 11 04 40 <record 40 unchanged>` instead of the poll reply. The master **ignored it**: no forwarding to the panel, no fault, the next poll to `07` came in the normal cycle (188.26 s). So the master takes data only after its own grant; a write needs a poll slot. (Not tested: an unsolicited frame in the standby gap; very likely ignored for the same reason.)
+
+`00` is the broadcast address, but only for the clock frame: all 79 961 frames to `00` in all captures are type 00.
+
 
 ## Comparison with the LED unit from issue #10
 
