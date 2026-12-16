@@ -10,7 +10,24 @@ The script only ever sends two kinds of frame, both copied from what the real pa
 It never sets the "data pending" flag (0x80), so the master never grants it a write.
 
 Without --send nothing is transmitted (dry run): the script shows what it would send and
-how fast it would react. With --send it really answers on the bus.
+how fast it would react. With --send it really answers on the bus. A dry run is a passive
+recording, so it also serves to watch for writes by other devices (e.g. a natural boost expiry).
+
+What is logged besides the join (see novus_panel_settings_reference.md):
+  - write requests: any poll reply with the 0x80 flag (panel 82/92, fan slave 84 ...), the
+    page its grant will name ((flag & 0x70) << 1), the grant itself (page, length), and the
+    data frame the granted device sends next;
+  - data pages: first sight and every later change of each destination's page (except the
+    minute counters and the 5-s toggle in fan-slave p40);
+  - page offset per destination: pages sent to 02, 03, 06, ... are matched against the known
+    panel records (fan-slave/defroster copies, 0e 55 55 ...), giving "page = record + offset";
+  - connected-devices mask (panel record e0, byte 3): which addresses the master has registered,
+    and whether a joined address is among them.
+
+Replay (--replay FILE, nothing is sent, host/port not needed) runs the same analysis offline on
+    *.log   novus_timing.py / novus_join03.py format (timestamped chunks)
+    *.bin   raw bus bytes (times estimated from the byte count, 9600 baud)
+    *.json  Home Assistant diagnostics with passive_recording chunks (issue #10 recordings)
 
 CAUTION (2026-12-15): joining 06+07 hung the master's start-up (fan modules 04/05 no longer
 polled, TFT error 093). The master keeps joined devices in RAM across standby -> on; only a
@@ -27,14 +44,18 @@ Procedure (Waveshare: Transfer Protocol = None, Max Interval 2 ms):
        the master scans again without 03. If the unit shows a fault: switch it off at the
        mains for 30 s.
 
-Logs: <out>.log (all received chunks, novus_timing.py format) and <out>.txt (events).
-Default <out> is join<addrs>_<send|dry>_<YYYYmmdd-HHMMSS>; the script refuses to overwrite existing logs.
+Logs: <out>.log (all received chunks, novus_timing.py format), <out>.txt (events) and
+<out>.pages (every page sent to a joined address, plus first sight and changes of all other
+pages: time, destination, page, data). Default <out> is join<addrs>_<send|dry>_<YYYYmmdd-HHMMSS>;
+the script refuses to overwrite existing logs. Replay writes files only with --out.
 Events and a once-per-second bus status line are printed live to stderr.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
+import json
 import signal
 import socket
 import struct
@@ -49,6 +70,13 @@ from novus_realcom import looks_like_realcom
 RECORD = struct.Struct("<dH")
 SCAN_ADDRS = (0x03, 0x06, 0x07, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)  # polled in the power-on scan
 LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: (17,), 0x0F: (0,)}
+BYTE_MS = 11 / 9600 * 1000  # one byte on the wire (start + 8 data + parity + stop)
+
+# Panel records (numbering of the power-on dump to 02) whose content is known from elsewhere.
+RECORD_TIMESTAMP, RECORD_MASK, RECORD_COUNTERS = 0x00, 0xE0, 0xF0
+COPIES = {0x20 + 0x10 * k: (0x04, 0x10 * k) for k in range(6)}  # records 20-70 = fan-slave p00-p50
+COPIES[0x80] = (0x05, 0x00)  # record 80 = defroster p00
+SIGNATURE_10 = bytes.fromhex("0e5555555555555555")  # record 10 starts like this on every capture
 
 
 def build(dest: int, kind: int, payload: bytes = b"") -> bytes:
@@ -59,6 +87,10 @@ def build(dest: int, kind: int, payload: bytes = b"") -> bytes:
 PAGE_ACK = build(0x01, 0x0F)  # 01 00 0f f0
 assert build(0x01, 0x02, bytes((0x03, 0x10))).hex() == "0102020310ec"
 assert PAGE_ACK.hex() == "01000ff0"
+
+
+def mask_addresses(mask: int) -> str:
+    return " ".join(f"{bit:02x}" for bit in range(8) if mask >> bit & 1) or "none"
 
 
 class Frames:
@@ -85,37 +117,281 @@ class Frames:
             self.discarded += 1
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("host")
-    ap.add_argument("port", type=int)
-    ap.add_argument("--send", action="store_true", help="really answer on the bus (default: dry run)")
-    ap.add_argument("--seconds", type=float, default=60)
-    ap.add_argument("--addr", default="03",
-                    help="bus address(es) to join, hex, comma separated, or 'all'; only the scan "
-                         "addresses 03 06 07 12-17 are allowed (default 03)")
-    ap.add_argument("--out", help="log file base name (default join<addrs>_<send|dry>_<date-time>); "
-                                  "existing files are never overwritten")
-    args = ap.parse_args()
-    if args.addr == "all":
-        addrs = list(SCAN_ADDRS)
+class PageTracker:
+    """Page contents per destination, page offsets against the panel numbering, device mask."""
+
+    def __init__(self, event) -> None:
+        self.event = event
+        self.pages: dict[int, dict[int, bytes]] = {}  # dest -> page -> 16 data bytes
+        self.offset: dict[int, int] = {}  # dest -> page number minus panel record number
+        self.mask_reported: dict[int, int] = {}
+        self.masks_seen: list[int] = []
+
+    def store(self, dest: int, page: int, data: bytes) -> tuple[bool, bool]:
+        """Remember a page; return (first sight, changed)."""
+        old = self.pages.setdefault(dest, {}).get(page)
+        self.pages[dest][page] = data
+        if dest not in (0x04, 0x05):
+            self.analyse(dest)
+        else:  # a copy may have arrived before its original
+            for other in [d for d in self.pages if d not in (0x04, 0x05) and d not in self.offset]:
+                self.analyse(other)
+        return old is None, old is not None and old != data
+
+    def record_of(self, dest: int, page: int) -> int | None:
+        return None if dest not in self.offset else (page - self.offset[dest]) & 0xFF
+
+    def page_of(self, dest: int, record: int) -> int:
+        return (record + self.offset[dest]) & 0xFF
+
+    def analyse(self, dest: int) -> None:
+        if dest not in self.offset:
+            votes = Counter()
+            for page, data in self.pages[dest].items():
+                if data.startswith(SIGNATURE_10):
+                    votes[(page - 0x10) & 0xFF] += 1
+                for record, (src, src_page) in COPIES.items():
+                    copy = self.pages.get(src, {}).get(src_page)
+                    if copy and any(copy) and copy == data:
+                        votes[(page - record) & 0xFF] += 1
+            if not votes:
+                return
+            offset, n = votes.most_common(1)[0]
+            self.offset[dest] = offset
+            self.event(f"page offset of {dest:02x}: page = panel record + {offset:02x} "
+                       f"(page 00 = record {-offset & 0xFF:02x}; time/mode record 00 = page {offset:02x}, "
+                       f"fan-slave p00 copy = page {(0x20 + offset) & 0xFF:02x}; {n} matching pages)")
+        mask_page = self.pages[dest].get(self.page_of(dest, RECORD_MASK))
+        if mask_page is not None and self.mask_reported.get(dest) != mask_page[2]:
+            self.mask_reported[dest] = mask_page[2]
+            self.masks_seen.append(mask_page[2])
+            self.event(f"device mask in page {self.page_of(dest, RECORD_MASK):02x} to {dest:02x}: "
+                       f"{mask_page[2]:02x} = addresses {mask_addresses(mask_page[2])}")
+
+    def quiet_change(self, dest: int, page: int) -> bool:
+        """Changes that happen all the time and would flood the log."""
+        if dest == 0x04 and page == 0x40:
+            return True  # byte 9 toggles every ~5 s
+        return self.record_of(dest, page) == RECORD_COUNTERS or (dest == 0x02 and page == 0xF0)
+
+
+class Session:
+    """The bus logic, shared by live mode and --replay."""
+
+    def __init__(self, addrs: list[int], send: bool, event, pages_out=None) -> None:
+        self.mine = {a: build(0x01, 0x02, bytes((a, 0x10))) for a in addrs}  # poll replies
+        self.addrs = addrs
+        self.send = send
+        self.event = event
+        self.pages_out = pages_out
+        self.frames = Frames()
+        self.stats: Counter = Counter()
+        self.pages_by: Counter = Counter()
+        self.reaction_ms: list[float] = []
+        self.tracker = PageTracker(event)
+        self.scan_seen: set[int] = set()
+        self.state = None  # (mode, run) from the clock frame
+        self.last_clock = "-"
+        self.granted: int | None = None  # destination of the last grant, until its data frame
+        self.requests = 0
+        self.fan_total = 0
+        self.quiet_seconds = 0
+
+    def polls_of(self, a: int) -> int:
+        return self.stats[f"{a:02x}:01"]
+
+    def tick(self, now: float, print_status: bool) -> None:
+        """Once per second: status line, and the error-093 watchdog."""
+        fan = self.stats["04:01"] + self.stats["05:01"]
+        fan_new, self.fan_total = fan - self.fan_total, fan
+        if print_status:
+            per = " ".join(f"{a:02x}={self.polls_of(a)}/{self.pages_by[a]}" for a in self.addrs)
+            print(f"{now:10.1f} ms  bus: {sum(self.stats.values())} frames, clock {self.last_clock}, "
+                  f"polls/pages {per}, fan polls/s {fan_new}, discarded bytes: {self.frames.discarded}",
+                  file=sys.stderr, flush=True)
+        # Fan modules 04/05 are polled ~12x/s while the unit runs or starts. None for
+        # 10 s while the clock says it is not in standby = the 093 hang seen on 2026-12-15.
+        self.quiet_seconds = 0 if fan_new or self.state is None or self.state[0] == 8 else self.quiet_seconds + 1
+        if self.quiet_seconds == 10:
+            self.event("WARNING: fan modules 04/05 not polled for 10 s although the unit is not in "
+                       "standby - master start-up may be stuck (error 093). Stop, mains reset, dry-run check.")
+
+    def log_page(self, now: float, dest: int, page: int, data: bytes, note: str = "") -> None:
+        if self.pages_out:
+            self.pages_out.write(f"{now:10.1f} {dest:02x} {page:02x} {data.hex(' ')}{note}\n")
+
+    def feed(self, data: bytes, t_rx: float, now) -> list[tuple[bytes, str]]:
+        """Process received bytes; return the replies to send (always computed, sent only with --send)."""
+        replies = []
+        for frame in self.frames.feed(data):
+            dest, _, kind = frame[:3]
+            payload = frame[3:-1]
+            self.stats[f"{dest:02x}:{kind:02x}"] += 1
+            if dest in self.mine:
+                reply = self.mine_frame(frame, now)
+                if reply:
+                    replies.append(reply)
+                continue
+            if kind == 0x00 and dest == 0x00:
+                clock = f"{payload[3]:02x}:{payload[2]:02x}:{payload[1]:02x} mode {payload[8]} run {payload[9]}"
+                if (payload[8], payload[9]) != self.state:
+                    self.state = (payload[8], payload[9])
+                    self.event(f"clock {clock}")
+                self.last_clock = clock
+            elif kind == 0x02 and payload[0] & 0x80:
+                self.requests += 1
+                flag = payload[0]
+                self.event(f"WRITE REQUEST from {flag & 0x0F:02x}: poll reply {payload.hex(' ')} "
+                           f"(flag {flag:02x}, expected grant page {(flag & 0x70) << 1:02x})")
+            elif kind == 0x03:
+                self.granted = dest
+                self.event(f"grant to {dest:02x}: page {payload[0]:02x}, {payload[1]} bytes  ({frame.hex(' ')})")
+            elif kind == 0x04:
+                self.data_frame(dest, payload, now)
+            elif kind == 0x01 and dest not in (0x02, 0x04, 0x05) and dest not in self.scan_seen:
+                self.scan_seen.add(dest)
+                self.event(f"scan poll to {dest:02x} (no device expected)")
+        return replies
+
+    def data_frame(self, dest: int, payload: bytes, now: float) -> None:
+        page, data = payload[0], payload[1:]
+        after_grant = self.granted
+        self.granted = None
+        old = self.tracker.pages.get(dest, {}).get(page)
+        first, changed = self.tracker.store(dest, page, data)
+        if after_grant is not None:
+            who = "panel" if after_grant == 0x02 else f"device {after_grant:02x}"
+            self.event(f"DATA from {who} (granted) to {dest:02x}, page {page:02x}: {data.hex(' ')}")
+            self.log_page(now, dest, page, data, "  # after grant to %02x" % after_grant)
+        elif dest == 0x01:
+            self.event(f"data to master, page {page:02x} (no grant seen): {data.hex(' ')}")
+            self.log_page(now, dest, page, data, "  # to master")
+        elif first:
+            self.log_page(now, dest, page, data, "  # first")
+        elif changed and not self.tracker.quiet_change(dest, page):
+            diff = " ".join(f"{i + 1}:{a:02x}>{b:02x}" for i, (a, b) in enumerate(zip(old, data)) if a != b)
+            self.event(f"page {page:02x} to {dest:02x} changed: {diff}")
+            self.log_page(now, dest, page, data, "  # changed")
+
+    def mine_frame(self, frame: bytes, now: float) -> tuple[bytes, str] | None:
+        dest, _, kind = frame[:3]
+        d = f"{dest:02x}"
+        n = self.polls_of(dest)
+        if kind == 0x01:
+            reply = self.mine[dest]
+            label = f"poll {d} -> reply {reply.hex(' ')}"
+        elif kind == 0x04:
+            reply = PAGE_ACK
+            page, data = frame[3], frame[4:-1]
+            self.pages_by[dest] += 1
+            self.tracker.store(dest, page, data)
+            self.log_page(now, dest, page, data)
+            label = f"page {page:02x} to {d} -> ack 01 00 0f f0  [{frame[3:-1].hex(' ')}]"
+        else:
+            self.event(f"UNEXPECTED frame to {d}, not answered: {frame.hex(' ')}"
+                       + ("  <-- GRANT although we never requested one" if kind == 0x03 else ""))
+            return None
+        if kind == 0x04 or n <= 6 or n % 50 == 0:
+            label += f"  (poll #{n})"
+            return reply, label
+        return reply, ""
+
+    def summary(self) -> None:
+        print()
+        print("Per address: polls (up to 3 = scan only, more = kept after the scan) / pages")
+        for a in self.addrs:
+            print(f"  {a:02x}: polls {self.polls_of(a)}, pages {self.pages_by[a]}")
+        if self.reaction_ms:
+            r = sorted(self.reaction_ms)
+            print(f"Host reaction (receive -> send call): median {r[len(r) // 2]:.2f} ms, max {r[-1]:.2f} ms")
+        print(f"Discarded bytes: {self.frames.discarded}")
+        print(f"Write requests (0x80 flag) seen: {self.requests}")
+        for dest, offset in sorted(self.tracker.offset.items()):
+            mask = self.tracker.mask_reported.get(dest)
+            print(f"  page offset {dest:02x}: page = record + {offset:02x}"
+                  + (f", last device mask {mask:02x} = {mask_addresses(mask)}" if mask is not None else ""))
+        # The mask copy in a joiner's own dump can predate its registration (06/07: 36 to them,
+        # f6 to the panel), so any mask seen counts.
+        masks = set(self.tracker.masks_seen)
+        for a in self.addrs:
+            if a >= 8:
+                print(f"  {a:02x}: not in the 8-bit device mask")
+            elif masks:
+                seen = any(m >> a & 1 for m in masks)
+                print(f"  {a:02x} registered by the master (device mask): {'YES' if seen else 'no'}")
+        print("Frames by destination:type:", dict(self.stats.most_common()))
+
+
+def read_recording(path: str):
+    """Yield (time in ms from the start, bytes) from a .log, .bin or diagnostics .json file."""
+    if path.endswith(".json"):
+        chunks = json.load(open(path))["data"]["passive_recording"]["chunks"]
+        t0 = None
+        for c in chunks:
+            t = datetime.datetime.fromisoformat(c["time"]).timestamp() * 1000
+            t0 = t if t0 is None else t0
+            yield t - t0, bytes.fromhex(c["hex"])
+    elif path.endswith(".bin"):
+        raw = open(path, "rb").read()
+        for i in range(0, len(raw), 64):
+            yield i * BYTE_MS, raw[i:i + 64]
     else:
-        try:
-            addrs = sorted({int(a, 16) for a in args.addr.split(",")})
-        except ValueError:
-            ap.error("--addr: hex addresses, comma separated, e.g. 06,07")
+        raw = open(path, "rb").read()
+        pos, t0 = 0, None
+        while pos + RECORD.size <= len(raw):
+            t, n = RECORD.unpack_from(raw, pos)
+            pos += RECORD.size
+            t0 = t if t0 is None else t0
+            yield (t - t0) * 1000, raw[pos:pos + n]
+            pos += n
+
+
+def parse_addrs(ap: argparse.ArgumentParser, text: str) -> list[int]:
+    if text == "all":
+        return list(SCAN_ADDRS)
+    try:
+        addrs = sorted({int(a, 16) for a in text.split(",")})
+    except ValueError:
+        ap.error("--addr: hex addresses, comma separated, e.g. 06,07")
     bad = [a for a in addrs if a not in SCAN_ADDRS]
     if bad:
         ap.error("--addr must be ones the master scans: " + " ".join(f"{a:02x}" for a in SCAN_ADDRS))
-    mine = {a: build(0x01, 0x02, bytes((a, 0x10))) for a in addrs}  # poll replies
+    return addrs
+
+
+def open_outputs(out: str):
+    return open(out + ".log", "xb"), open(out + ".txt", "x"), open(out + ".pages", "x")
+
+
+def replay(args, addrs: list[int]) -> None:
+    ev = open(args.out + ".txt", "x") if args.out else None
+    pages = open(args.out + ".pages", "x") if args.out else None
+    clock = {"now": 0.0}
+
+    def event(text: str) -> None:
+        line = f"{clock['now']:10.1f} ms  {text}"
+        print(line, flush=True)
+        if ev:
+            ev.write(line + "\n")
+
+    session = Session(addrs, False, event, pages)
+    event(f"replay of {args.replay} as {','.join(f'{a:02x}' for a in addrs)} (nothing is sent)")
+    next_tick = 1000.0
+    for t, data in read_recording(args.replay):
+        clock["now"] = t
+        while t >= next_tick:
+            session.tick(next_tick, False)
+            next_tick += 1000
+        for _, label in session.feed(data, t, t):
+            if label:
+                event("would send: " + label)
+    session.summary()
+
+
+def live(args, addrs: list[int]) -> None:
     me = ",".join(f"{a:02x}" for a in addrs)
     args.out = args.out or "join{}_{}_{}".format(
         "_".join(f"{a:02x}" for a in addrs), "send" if args.send else "dry", time.strftime("%Y%m%d-%H%M%S"))
-    pages_by: Counter = Counter()
-
-    def polls_of(a: int) -> int:
-        return stats[f"{a:02x}:01"]
-
     stop = False
 
     def on_sigint(*_):
@@ -123,19 +399,13 @@ def main() -> None:
         stop = True
 
     signal.signal(signal.SIGINT, on_sigint)
-
-    frames = Frames()
-    stats = Counter()
-    reaction_ms: list[float] = []
-    after_scan_polls = 0
-    pages_to_me: list[str] = []
     t0 = time.perf_counter()
 
     def now_ms() -> float:
         return (time.perf_counter() - t0) * 1000
 
-    with socket.create_connection((args.host, args.port), timeout=5) as sock, \
-            open(args.out + ".log", "xb") as rawlog, open(args.out + ".txt", "x") as ev:
+    rawlog, ev, pages = open_outputs(args.out)
+    with socket.create_connection((args.host, args.port), timeout=5) as sock, rawlog, ev, pages:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         sock.settimeout(0.2)
 
@@ -145,32 +415,15 @@ def main() -> None:
             ev.write(line + "\n")
             ev.flush()
 
-        last_status = 0.0
-        last_clock = "-"
-        scan_seen = set()
-
-        def status() -> None:
-            per = " ".join(f"{a:02x}={polls_of(a)}/{pages_by[a]}" for a in addrs)
-            fan = stats["04:01"] + stats["05:01"]
-            fan_new, status.fan = fan - getattr(status, "fan", 0), fan
-            print(f"{now_ms():10.1f} ms  bus: {sum(stats.values())} frames, clock {last_clock}, "
-                  f"polls/pages {per}, fan polls/s {fan_new}, discarded bytes: {frames.discarded}",
-                  file=sys.stderr, flush=True)
-            # Fan modules 04/05 are polled ~12x/s while the unit runs or starts. None for
-            # 10 s while the clock says it is not in standby = the 093 hang seen on 2026-12-15.
-            state = getattr(status, "state", None)
-            status.quiet = 0 if fan_new or state is None or state[0] == 8 else getattr(status, "quiet", 0) + 1
-            if status.quiet == 10:
-                event("WARNING: fan modules 04/05 not polled for 10 s although the unit is not in "
-                      "standby - master start-up may be stuck (error 093). Stop, mains reset, dry-run check.")
-
+        session = Session(addrs, args.send, event, pages)
         event(f"connected as {me}, mode {'SEND' if args.send else 'DRY RUN (nothing is sent)'}; "
               f"do standby -> on at the panel now")
+        last_status = 0.0
         first = True
         while not stop and now_ms() < args.seconds * 1000:
             if now_ms() - last_status >= 1000:
                 last_status = now_ms()
-                status()
+                session.tick(last_status, True)
             try:
                 data = sock.recv(4096)
             except socket.timeout:
@@ -185,63 +438,45 @@ def main() -> None:
                 if looks_like_realcom(data):
                     event("converter is in REAL_COM mode; set Transfer Protocol to None and retry")
                     return
-            for frame in frames.feed(data):
-                dest, _, kind = frame[:3]
-                stats[f"{dest:02x}:{kind:02x}"] += 1
-                if dest not in mine:
-                    # Context for the log: clock, panel commands, grants, scan polls.
-                    if kind == 0x00 and dest == 0x00:
-                        p = frame[3:-1]
-                        clock = f"{p[3]:02x}:{p[2]:02x}:{p[1]:02x} mode {p[8]} run {p[9]}"
-                        if (p[8], p[9]) != getattr(status, "state", None):
-                            status.state = (p[8], p[9])
-                            event(f"clock {clock}")
-                        last_clock = clock
-                    elif dest == 0x01 and kind == 0x04:
-                        event(f"panel command to master: {frame[3:-1].hex(' ')}")
-                    elif kind == 0x03:
-                        event(f"grant to {dest:02x}: {frame.hex(' ')}")
-                    elif kind == 0x01 and dest not in (0x02, 0x04, 0x05) and dest not in scan_seen:
-                        scan_seen.add(dest)
-                        event(f"scan poll to {dest:02x} (no device expected)")
-                    continue
-                d = f"{dest:02x}"
-                n = polls_of(dest)
-                is_poll = kind == 0x01
-                if is_poll:
-                    reply = mine[dest]
-                    label = f"poll {d} -> reply {reply.hex(' ')}"
-                    if n > 3:
-                        after_scan_polls += 1
-                elif kind == 0x04:
-                    reply = PAGE_ACK
-                    pages_to_me.append(d + ": " + frame[3:-1].hex(" "))
-                    pages_by[dest] += 1
-                    label = f"page {frame[3]:02x} to {d} -> ack 01 00 0f f0  [{frame[3:-1].hex(' ')}]"
-                else:
-                    event(f"UNEXPECTED frame to {d}, not answered: {frame.hex(' ')}")
-                    continue
+            for reply, label in session.feed(data, t_rx, now_ms()):
                 if args.send:
                     sock.sendall(reply)
-                reaction_ms.append(now_ms() - t_rx)
-                if not is_poll or n <= 6 or n % 50 == 0:
+                session.reaction_ms.append(now_ms() - t_rx)
+                if label:
                     event(("" if args.send else "would send: ") + label
-                          + f"  (host reaction {reaction_ms[-1]:.2f} ms, poll #{n})")
+                          + f"  (host reaction {session.reaction_ms[-1]:.2f} ms)")
+            pages.flush()
 
         event(f"stopping; no more replies from {me}")
-        print()
-        print("Per address: polls (up to 3 = scan only, more = kept after the scan) / pages")
-        for a in addrs:
-            print(f"  {a:02x}: polls {polls_of(a)}, pages {pages_by[a]}")
-        if reaction_ms:
-            reaction_ms.sort()
-            print(f"Host reaction (receive -> send call): median {reaction_ms[len(reaction_ms)//2]:.2f} ms, "
-                  f"max {reaction_ms[-1]:.2f} ms")
-        print(f"Discarded bytes: {frames.discarded}")
-        print("Frames by destination:type:", dict(stats.most_common()))
-        joined = [f"{a:02x}" for a in addrs if polls_of(a) > 3]
+        session.summary()
+        joined = [f"{a:02x}" for a in addrs if session.polls_of(a) > 3]
         if args.send and joined:
-            print(f"\nJoined: {' '.join(joined)}. Now: standby -> on at the panel so the master rescans without them.")
+            print(f"\nJoined: {' '.join(joined)}. Now: standby -> on at the panel so the master rescans "
+                  f"without them, then a mains reset (see CAUTION).")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("host", nargs="?")
+    ap.add_argument("port", type=int, nargs="?")
+    ap.add_argument("--send", action="store_true", help="really answer on the bus (default: dry run)")
+    ap.add_argument("--seconds", type=float, default=60)
+    ap.add_argument("--addr", default="03",
+                    help="bus address(es) to join, hex, comma separated, or 'all'; only the scan "
+                         "addresses 03 06 07 12-17 are allowed (default 03)")
+    ap.add_argument("--out", help="log file base name (live default join<addrs>_<send|dry>_<date-time>; "
+                                  "replay: no files unless given); existing files are never overwritten")
+    ap.add_argument("--replay", metavar="FILE", help="analyse a recording (.log, .bin, .json) offline; sends nothing")
+    args = ap.parse_args()
+    addrs = parse_addrs(ap, args.addr)
+    if args.replay:
+        if args.send:
+            ap.error("--send cannot be combined with --replay")
+        replay(args, addrs)
+    else:
+        if not args.host or not args.port:
+            ap.error("host and port are required (or use --replay FILE)")
+        live(args, addrs)
 
 
 if __name__ == "__main__":
