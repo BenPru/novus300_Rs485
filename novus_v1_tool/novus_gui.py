@@ -196,6 +196,7 @@ engine = Engine()
 def main_page() -> None:
     ui.add_css(".rec td, .rec th { padding: 1px 1.2rem 1px 0; text-align: left; vertical-align: top; }")
     ui.label("Novus 300 XOR bus").classes("text-xl font-bold")
+    dialogs = ui.element()  # page-level parent, so a dialog opened from another dialog is not nested in it
     with ui.row().classes("items-end"):
         host = ui.input("Host", value="192.168.178.15").classes("w-40")
         port = ui.number("Port", value=4196, format="%d").classes("w-24")
@@ -203,11 +204,27 @@ def main_page() -> None:
         reply = ui.input("Poll reply", value="07 01 00").classes("w-28")
         out = ui.input("Log name", value="gui_" + time.strftime("%Y%m%d-%H%M%S")).classes("w-56")
         connect_btn = ui.button("Connect")
+        ui.button("Leave bus (untick EWT) ...", on_click=lambda: confirm_leave())
         send_sw = ui.switch("Send (really answer on the bus)", value=False)
+
+    def polled_07() -> bool:
+        return engine.connected and engine.rates.get("07", 0) > 0
 
     def toggle_connect() -> None:
         if engine.connected:
-            engine.stop()
+            if not polled_07():
+                engine.stop()
+                return
+            with ui.dialog() as dlg, ui.card():
+                ui.label("07 is still being polled").classes("font-bold text-red-700")
+                ui.label("If the tool stops answering now, the master stalls: fault 97 (EWT-Klappe), "
+                         "04/05 no longer polled. Leave the bus first (or untick EWT-Klappe on the panel) "
+                         "and wait until 07 shows 0 polls/s.")
+                with ui.row():
+                    ui.button("Leave bus first ...", on_click=lambda: (dlg.close(), confirm_leave()))
+                    ui.button("Disconnect anyway", on_click=lambda: (dlg.close(), engine.stop())).props("color=red")
+                    ui.button("Cancel", on_click=dlg.close)
+            dlg.open()
             return
         try:
             pr = bytes.fromhex(reply.value) if accessory.value else None
@@ -271,6 +288,28 @@ def main_page() -> None:
             ui.notify("A write is still in progress", type="warning")
             return None
         return s
+
+    def confirm_leave() -> None:
+        s = write_checks()
+        if not s:
+            return
+        with engine.lock:
+            r = engine.records.get(0xA0)
+        cur = r["data"] if r else bytes.fromhex("02 32 00 dc 00 05") + bytes(10)
+        data = bytes((0x00,)) + cur[1:]
+        with dialogs, ui.dialog() as dlg, ui.card():
+            ui.label("Leave the bus: untick EWT-Klappe (record a0 byte 1 = 00)").classes("font-bold")
+            if not r:
+                ui.label("record a0 not seen in this session, using the known default").classes("text-xs")
+            ui.label("poll reply with request: 87 .. (page 00), expected grant: 07 02 03 00 10").classes("font-mono")
+            ui.label(f"data frame: 01 11 04 a0 {data.hex(' ')}").classes("font-mono")
+            ui.label("Seen 16.12.2026: the master drops 07 at once (last poll ~0.2 s later), no dump, "
+                     "panel menu unticked. Disconnect when 07 shows 0 polls/s.").classes("text-xs")
+            with ui.row():
+                ui.button("Leave bus", on_click=lambda: (
+                    s.request_write(0x07, 0x00, 0x01, 0xA0, data, engine.now_ms()), dlg.close())).props("color=red")
+                ui.button("Cancel", on_click=dlg.close)
+        dlg.open()
 
     def confirm_mode() -> None:
         s = write_checks()
