@@ -15,7 +15,7 @@ recording, so it also serves to watch for writes by other devices (e.g. a natura
 
 What is logged besides the join (see novus_panel_settings_reference.md):
   - write requests: any poll reply with the 0x80 flag (panel 82/92, fan slave 84 ...), the
-    page its grant will name ((flag & 0x70) << 1), the grant itself (page, length), and the
+    page its grant will name ((flag & 0x78) << 1; sender = flag & 0x07), the grant itself (page, length), and the
     data frame the granted device sends next;
   - data pages: first sight and every later change of each destination's page (except the
     minute counters and the 5-s toggle in fan-slave p40);
@@ -94,6 +94,19 @@ def build(dest: int, kind: int, payload: bytes = b"") -> bytes:
 PAGE_ACK = build(0x01, 0x0F)  # 01 00 0f f0
 assert build(0x01, 0x02, bytes((0x03, 0x10))).hex() == "0102020310ec"
 assert PAGE_ACK.hex() == "01000ff0"
+
+
+FAULT_DEVICES = {0x03: "second panel 03", 0x05: "defroster", 0x06: "Heizregister", 0x07: "EWT-Klappe"}
+
+
+def fault_text(code: int) -> str:
+    """Clock frame byte 0: 0 = no fault, else 0x5a + address of the device that does not answer
+    (seen: 93 = 03, 95 = defroster, 96 = Heizregister 06, 97 = EWT-Klappe 07)."""
+    if code == 0:
+        return "00 (no fault)"
+    addr = code - 0x5A
+    name = FAULT_DEVICES.get(addr, f"address {addr:02x}" if 0 <= addr < 8 else "unknown")
+    return f"{code:02x} = {code} (communication fault, missing device: {name})"
 
 
 def mask_addresses(mask: int) -> str:
@@ -199,6 +212,8 @@ class Session:
         self.scan_seen: set[int] = set()
         self.state = None  # (mode, run) from the clock frame
         self.last_clock = "-"
+        self.fault = 0  # clock frame byte 0: 0 = no fault, else 0x5a + address of the missing device
+        self.expected_grant: int | None = None
         self.granted: int | None = None  # destination of the last grant, until its data frame
         self.requests = 0
         self.fan_total = 0
@@ -263,14 +278,21 @@ class Session:
                     self.state = (payload[8], payload[9])
                     self.event(f"clock {clock}")
                 self.last_clock = clock
+                if payload[0] != self.fault:
+                    self.fault = payload[0]
+                    self.event(f"fault code {fault_text(payload[0])}")
             elif kind == 0x02 and payload[0] & 0x80:
                 self.requests += 1
                 flag = payload[0]
-                self.event(f"WRITE REQUEST from {flag & 0x0F:02x}: poll reply {payload.hex(' ')} "
-                           f"(flag {flag:02x}, expected grant page {(flag & 0x70) << 1:02x})")
+                self.expected_grant = (flag & 0x78) << 1
+                self.event(f"WRITE REQUEST from {flag & 0x07:02x}: poll reply {payload.hex(' ')} "
+                           f"(flag {flag:02x}, expected grant page {self.expected_grant:02x})")
             elif kind == 0x03:
                 self.granted = dest
-                self.event(f"grant to {dest:02x}: page {payload[0]:02x}, {payload[1]} bytes  ({frame.hex(' ')})")
+                note = ("" if self.expected_grant in (None, payload[0])
+                        else f"  NOTE: request said page {self.expected_grant:02x}")
+                self.expected_grant = None
+                self.event(f"grant to {dest:02x}: page {payload[0]:02x}, {payload[1]} bytes  ({frame.hex(' ')}){note}")
             elif kind == 0x04:
                 self.data_frame(dest, payload, now)
             elif kind == 0x01 and dest not in (0x02, 0x04, 0x05) and dest not in self.scan_seen:
