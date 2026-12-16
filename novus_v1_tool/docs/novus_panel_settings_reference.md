@@ -448,6 +448,19 @@ GUI "Set mode" (record 00 + record 20), all with display and fans correct (user 
 So the mode numbers 1–6 and 8 of the integration's `TFT_MODES` are all confirmed for writing. Open: whether the panel itself also sets byte 8 ("last stage") to `05`/`06` for away/automatic (our record 20 does).
 
 
+### Pause test: how long `07` may be silent (`gui_20261216-233038`, 16.12.2026)
+
+EWT-Klappe ticked on the panel at 219 s (panel write `d2` = record a0), unit running, `07` polled 7.2–7.4/s. GUI "Pause answering" (no poll replies, no acks):
+
+| Pause | Polls to `07` not answered | Master during the pause | After the pause |
+|---|---|---|---|
+| 3 s (303.4 s) | 3 | after the first miss, one poll every **1.03 s** | 7.0/s at once, fault `00` |
+| 6 s (366.5 s) | 6 | same | 7.0/s, fault `00` |
+| 9 s (441.5 s) | 9 | same | 7.4/s, fault `00` |
+
+- After a missed poll the master drops `07` to a 1.03 s retry poll and keeps the rest of the cycle running. Fault 97 came after about 11 misses in `ack07_0100` (about 11 s).
+- **A responder restart must stay under about 10 s;** 9 s was fine. A service restart (a few seconds) fits; a host reboot does not, and then needs a mains cycle with the responder running.
+
 ### Tick EWT-Klappe from the power-on scan: no grant (`gui_20261216-224900`)
 
 Idea: the power-on scan polls `07` even with EWT-Klappe unticked (3 fast polls, 20 ms apart, e.g. 289.39/289.41/289.43 s in `-181427`). Answer one of them with a write request for record a0 and set byte 1 to `02`. Then a mains power cycle (remote socket) gives `07` bus access from any state, without the panel.
