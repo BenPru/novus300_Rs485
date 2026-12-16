@@ -435,6 +435,18 @@ The first poll to `07` after the power-on scan (the master waits there) carried 
 - So a remote wake is: "on" (mode 0), then, once run 1, the stage as record 00 + record 20. `novus_join03` does this for "At next power-on" (GUI).
 - Device mask in the power-on dump: `b6` = 01 02 04 05 **07** (before: `36`). Bit 7 = `07`, set once `07` had answered at start-up.
 
+### Modes 3, 5, 6 from `07` (same session, 16.12.2026)
+
+GUI "Set mode" (record 00 + record 20), all with display and fans correct (user check):
+
+| Time | Mode | Clock | Fan slave p00 |
+|---|---|---|---|
+| 1295.88 s | 3 (stage 3) | mode 3, run 1 | +26 ms: bytes 1 and 8 `02` → `03` |
+| 1331.25 s | 5 (away) | mode 5, run 1 | +26 ms: bytes 1 and 8 → `05` |
+| 1382.09 s | 6 (automatic) | mode 6, run 1 | +2.5 s: bytes 1 and 8 → `06` |
+
+So the mode numbers 1–6 and 8 of the integration's `TFT_MODES` are all confirmed for writing. Open: whether the panel itself also sets byte 8 ("last stage") to `05`/`06` for away/automatic (our record 20 does).
+
 
 ## Comparison with the LED unit from issue #10
 

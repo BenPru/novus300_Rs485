@@ -287,7 +287,7 @@ def main_page() -> None:
         ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) requests record 00 with "
                  "'on' (mode 0, host time); once the clock shows run 1, the stage is written as record 00 + 20 "
                  "(otherwise the panel shows off). Needs Send on.").classes("text-xs")
-        ui.label("Seen from the panel: 1, 2, 4, 8 and 0 (on from standby). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
+        ui.label("Written from 07 and confirmed: 1-6 and 8; 0 = on (only from standby/off). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
     with ui.card().classes("w-full"):
         ui.label("Write one record (as 07, to the master 01)").classes("font-bold")
