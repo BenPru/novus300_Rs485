@@ -34,6 +34,10 @@ polled, TFT error 093). The master keeps joined devices in RAM across standby ->
 mains reset clears them. So: one address per --send test, mains reset afterwards, then a dry
 run to check that 04/05 are polled again. The status line shows fan polls per second.
 
+BLOCKED for --send (2026-12-16): addresses 12-17. They are 02-07 with bit 0x10 set (a second
+device group). Answering at 12 made the master send pages to 14/15 too; nobody acked them and
+the master stalled ("Kommunikationsfehler Defroster"). Dry runs and replays as 12-17 still work.
+
 Procedure (Waveshare: Transfer Protocol = None, Max Interval 2 ms):
     1. Dry run, then at the panel: standby -> wait 10 s -> on. Expect 3 "would reply".
          python3 novus_join03.py 192.168.178.15 4196 --seconds 60
@@ -69,6 +73,7 @@ from novus_realcom import looks_like_realcom
 
 RECORD = struct.Struct("<dH")
 SCAN_ADDRS = (0x03, 0x06, 0x07, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)  # polled in the power-on scan
+NO_SEND_ADDRS = (0x12, 0x13, 0x14, 0x15, 0x16, 0x17)  # second group (bit 0x10): never answer these
 LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: (17,), 0x0F: (0,)}
 BYTE_MS = 11 / 9600 * 1000  # one byte on the wire (start + 8 data + parity + stop)
 
@@ -463,12 +468,16 @@ def main() -> None:
     ap.add_argument("--seconds", type=float, default=60)
     ap.add_argument("--addr", default="03",
                     help="bus address(es) to join, hex, comma separated, or 'all'; only the scan "
-                         "addresses 03 06 07 12-17 are allowed (default 03)")
+                         "addresses 03 06 07 12-17 are allowed, and 12-17 not with --send (default 03)")
     ap.add_argument("--out", help="log file base name (live default join<addrs>_<send|dry>_<date-time>; "
                                   "replay: no files unless given); existing files are never overwritten")
     ap.add_argument("--replay", metavar="FILE", help="analyse a recording (.log, .bin, .json) offline; sends nothing")
     args = ap.parse_args()
     addrs = parse_addrs(ap, args.addr)
+    blocked = [a for a in addrs if a in NO_SEND_ADDRS]
+    if args.send and blocked:
+        ap.error("--send refuses " + " ".join(f"{a:02x}" for a in blocked) + ": 12-17 are a second device "
+                 "group; answering there stalled the master (defroster fault). Dry run or --replay only.")
     if args.replay:
         if args.send:
             ap.error("--send cannot be combined with --replay")
