@@ -378,6 +378,20 @@ Record 20 = current fan p00 copy with bytes 1 and 8 set to `01` (stage 1); reque
 - So the two records split the job: record 00 sets the master's mode (clock frame, panel display, fan byte 8); record 20 sets the running mode of the fan slave (byte 1). The panel writes only record 00 and the master then sets both fan bytes; a writer at `07` needs both writes.
 - `novus_gui.py` therefore writes record 00 and then record 20 for a mode change (second write queued, started in the next poll after the first grant).
 
+### `07` unticks itself: record a0 write (same session, 1524 s)
+
+Record a0 = `00 32 00 dc 00 05 00 …` (byte 1 `02` → `00`, EWT-Klappe not present). In `07`'s numbering record a0 is page 00: request `87 01 00`, grant `07:03 00 10`, data `01 11 04 a0 00 32 00 dc 00 05 00 … a1`.
+
+| Time | Frames | Meaning |
+|---|---|---|
+| 1524.05 s | `07:01` → `01:02 87 01 00` | request |
+| 1524.08 s | `07:03 00 10` → `01:04 pa0 00 32 00 dc …` | grant, our record a0 |
+| 1524.15 s | `02:04 pa0 00 32 00 dc …`, ack `01 00 0f f0` | master forwards record a0 to the panel |
+| 1524.25 s | `07:01` | **last poll to `07`**, then the cycle is `02 04 05` only |
+
+- Unlike unticking on the panel, the master sends **no** 16 × 16-page dump to `07`: it drops `07` at once. Fault code `00` throughout, `04`/`05` polled normally (about 10/s each).
+- So a writer at `07` can leave the bus cleanly by itself. Ticking needs the panel (or another writer), because `07` is only polled while ticked.
+
 
 ## Comparison with the LED unit from issue #10
 
