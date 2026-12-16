@@ -342,7 +342,8 @@ def main_page() -> None:
         ui.label("Armed: every poll to 03 is answered with this reply (the next scan: standby -> on on the panel, "
                  "or mains on), and its pages are acked. Watch polls/s for 03 after the scan and the log for "
                  "'03 IS POLLED AFTER THE SCAN'. Once 03 has answered it is registered: keep the tool running "
-                 "until a mains reset (else Fehler 093). Needs Send on.").classes("text-xs")
+                 "until a mains reset (else Fehler 093). The test ends by itself when the bus goes silent "
+                 "(mains off), so the next scan is not answered. Needs Send on.").classes("text-xs")
 
     with ui.card().classes("w-full"):
         ui.label("Write one record (as 07, to the master 01)").classes("font-bold")

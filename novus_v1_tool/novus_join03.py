@@ -400,6 +400,10 @@ class Session:
         replies = []
         if self.last_rx is not None and now - self.last_rx > 3000:
             self.after_silence = True  # mains off/on (or converter reconnect)
+            if self.t03_reply is not None:  # a mains cycle clears the 03 registration: end the test
+                self.event("03 TEST ended by the bus silence (mains off clears the registration): "
+                           "03 no longer answered")
+                self.t03_reply, self.t03_joined, self.t03_last_poll = None, False, None
             self.last_poll_t = None  # poll gaps count from the first poll after the silence
         self.last_rx = now
         for frame in self.frames.feed(data):
