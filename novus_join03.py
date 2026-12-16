@@ -44,9 +44,10 @@ Procedure (Waveshare: Transfer Protocol = None, Max Interval 2 ms):
     2. Real run, same panel action:
          python3 novus_join03.py 192.168.178.15 4196 --send --seconds 300
        Joined = the master keeps polling 03 after the scan and sends pages to 03.
-    3. Stop with Ctrl+C (or let it time out). Then standby -> on at the panel once more, so
-       the master scans again without 03. If the unit shows a fault: switch it off at the
-       mains for 30 s.
+    3. Stop with Ctrl+C (or let it time out). Then IMMEDIATELY switch the unit off at the
+       mains for 30 s. Do NOT use standby -> on: the master keeps 03 registered across it,
+       retries its pages without an ack and stalls (fan modules no longer polled, error 093).
+    4. After the mains reset, dry run again and check that 04:01 and 05:01 are polled.
 
 Logs: <out>.log (all received chunks, novus_timing.py format), <out>.txt (events) and
 <out>.pages (every page sent to a joined address, plus first sight and changes of all other
