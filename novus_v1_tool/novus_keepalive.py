@@ -60,6 +60,8 @@ class KeepAlive:
         self.prev_frame: bytes | None = None  # last frame sent by the master (destination not 01)
         self.prev_poll_t: float | None = None  # time of the last poll to 07
         self.last_t: float | None = None
+        self.frames = 0  # all frames seen
+        self.polls07 = 0  # polls to 07 seen (scan included)
         self.answered = 0
         self.acked = 0
         self.takeovers = 0
@@ -80,7 +82,9 @@ class KeepAlive:
             self.misses, self.prev_frame, self.prev_poll_t = 0, None, None
             self._set("passive", now, "after the silence")
         self.last_t = now
+        self.frames += 1
         dest, _, kind = frame[:3]
+        self.polls07 += dest == ADDR and kind == 0x01
         if dest == 0x01:  # a reply or ack to the master (any device, maybe the real 07 client)
             return None
         prev, self.prev_frame = self.prev_frame, frame
@@ -124,7 +128,7 @@ class KeepAlive:
         return reply
 
     def status(self) -> str:
-        return (f"state {self.state}, misses seen {self.total_misses}, takeovers {self.takeovers}, "
+        return (f"state {self.state}, frames {self.frames}, polls to 07 {self.polls07}, misses seen {self.total_misses}, takeovers {self.takeovers}, "
                 f"back-offs {self.backoffs}, polls answered {self.answered}, pages acked {self.acked}")
 
 
@@ -182,7 +186,16 @@ def live(args) -> None:
                 sock.settimeout(0.2)
                 frames = Frames()
                 event("connected")
+                check_at, f0, p0 = now_ms() + 10_000, ka.frames, ka.polls07
                 while not stop:
+                    if check_at and now_ms() >= check_at:
+                        check_at = 0
+                        nf, np = ka.frames - f0, ka.polls07 - p0
+                        event(f"check after 10 s: {nf} frames received"
+                              + (" - NO BUS DATA (converter connection limit?)" if not nf else
+                                 f", {np} polls to 07" + ("" if np else
+                                                          " - 07 not polled (EWT-Klappe unticked or standby): "
+                                                          "nothing to keep alive")))
                     if now_ms() - last_status >= args.status * 1000:
                         last_status = now_ms()
                         event(ka.status())
