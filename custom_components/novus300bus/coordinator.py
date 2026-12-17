@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import threading
+from time import monotonic
 from collections import deque
 from datetime import datetime, timedelta
 from collections.abc import Callable
@@ -24,6 +25,7 @@ from homeassistant.util import dt as dt_util
 from .const import (
     CONF_HARDWARE_PROFILE,
     CONF_XOR_PANEL,
+    CONF_XOR_WRITE,
     DEFAULT_HARDWARE_PROFILE,
     HARDWARE_PROFILES,
     LEGACY_PROFILE_XOR_TFT,
@@ -57,6 +59,7 @@ from .const import (
 )
 from .capture import PassiveRecording
 from .xor_protocol import PANEL_TFT, PANELS, TFT_MODES, NovusXorParser, bus_device, fault_device
+from .xor_responder import WRITE_TIMEOUT, XorResponder, check_write, write_frames
 from .protocol import (
     MODE_REQUEST_VALUES,
     NovusFrameParser,
@@ -94,6 +97,8 @@ KNOWN_IDENTITIES = {
     "serial_fan_slave": "SWZ0025B26A",
     "serial_defroster": "ST00064E24A",
 }
+
+ECHO_WINDOW = 0.05  # seconds: on a serial adapter, our frame read back this soon is its echo
 
 PERSISTED_KEYS = {
     "defroster_status_raw",
@@ -145,6 +150,14 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         )
         self._serial: serial.Serial | None = None
         self._serial_lock = threading.Lock()
+        # XOR: the EWT-Klappe at 07, answered from the reader thread (only with writing enabled).
+        self._responder = XorResponder() if self.xor_write_enabled else None
+        self._responder_lock = threading.Lock()
+        self._xor_write_lock = asyncio.Lock()
+        self._panel_records: dict[int, tuple[float, bytes]] = {}  # master -> panel, for readback
+        self._foreign_07 = False
+        if isinstance(self._parser, NovusXorParser):
+            self._parser.on_frame = self._on_xor_frame
         # Set per bridge connection; decodes ZLAN/Waveshare REAL_COM if detected.
         self._transport: TransportDecoder | None = None
         self._stop_event = threading.Event()
@@ -186,6 +199,11 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         return self.hardware_profile in XOR_PROFILES
 
     @property
+    def xor_write_enabled(self) -> bool:
+        """Return whether HA answers 07 and writes through it (XOR, TFT panel, opted in)."""
+        return self.xor_tft and bool(self._config.get(CONF_XOR_WRITE, False))
+
+    @property
     def xor_tft(self) -> bool:
         """Return whether XOR values are mapped onto the regular entities (TFT panel)."""
         return self.xor_panel == PANEL_TFT
@@ -216,7 +234,14 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
     def protocol_diagnostics(self) -> dict:
         """Return experimental decoder details where available."""
         if isinstance(self._parser, NovusXorParser):
-            return self._parser.diagnostics()
+            with self._responder_lock:
+                responder = None if self._responder is None else self._responder.diagnostics()
+            return {
+                **self._parser.diagnostics(),
+                "write_enabled": self.xor_write_enabled,
+                "foreign_07": self._foreign_07,
+                "responder": responder,
+            }
         return {"framing": "CRC16", "read_only": False}
 
     async def async_start(self) -> None:
@@ -286,6 +311,13 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     async def async_stop(self) -> None:
         """Stop the serial reader thread."""
+        with self._responder_lock:
+            joined = self._responder is not None and self._responder.joined
+        if joined:
+            LOGGER.warning(
+                "Home Assistant stops answering the Novus bus as EWT-Klappe (07): unless the "
+                "keep-alive runs or EWT-Klappe is unticked, the unit shows fault 097 in about 10 s"
+            )
         self._stop_event.set()
         if self._cancel_time_sync is not None:
             self._cancel_time_sync()
@@ -361,6 +393,101 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                 with self._serial_lock:
                     self._serial = None
                     self._transport = None
+
+    def _on_xor_frame(self, frame: bytes) -> bool:
+        """Reader thread, every valid XOR frame: answer 07 at once. True = our own echo."""
+        now = monotonic()
+        dest, _, kind = frame[:3]
+        with self._responder_lock:
+            responder = self._responder
+            if (
+                responder is not None
+                and responder.last_sent is not None
+                and not str(self._config.get(CONF_SERIAL_PORT, "")).startswith("socket://")
+            ):
+                # A USB RS485 adapter may read back what we send (the network converter never
+                # does). Each frame is read back once: a second copy is another device.
+                sent, at = responder.last_sent
+                if frame == sent and now - at < ECHO_WINDOW:
+                    responder.last_sent = None
+                    return True
+            if kind == 0x04 and dest == 0x02 and len(frame) == 21:
+                self._panel_records[frame[3]] = (now, frame[4:-1])
+            if kind == 0x02 and dest == 0x01 and frame[3] & 0x07 == 0x07 and not self._foreign_07:
+                # Another device answers at 07 (a real EWT damper, a second HA): never compete.
+                self._foreign_07 = True
+                self._responder = responder = None
+                LOGGER.error(
+                    "Another device answers the Novus bus at 07 (%s): Home Assistant stops "
+                    "answering there and writing is blocked", frame.hex(" ")
+                )
+            if responder is None:
+                return False
+            responder.tick(now)
+            reply = responder.feed(frame, now)
+        if reply is not None:
+            self._write_reply(reply)
+        return False
+
+    def _write_reply(self, frame: bytes) -> None:
+        """Reader thread: send a 07 reply on the open connection."""
+        with self._serial_lock:
+            serial_port, transport = self._serial, self._transport
+            if serial_port is None:
+                return
+            if transport is not None and transport.realcom and 0xFA in frame:
+                # Refused before queueing (async_write_xor); never send FA through REAL_COM.
+                LOGGER.error("Not sending %s through REAL_COM (contains FA)", frame.hex(" "))
+                return
+            try:
+                serial_port.write(frame)
+            except (OSError, serial.SerialException) as err:
+                LOGGER.warning("Unable to answer the Novus bus at 07: %s", err)
+
+    async def async_write_xor(self, record: int, byte: int, data: bytes) -> None:
+        """Write through 07 and wait until the master passes it on to the panel."""
+        if not self.xor_write_enabled or (self._responder is None and not self._foreign_07):
+            raise HomeAssistantError("Writing via EWT-Klappe is not enabled")
+        if self._foreign_07:
+            raise HomeAssistantError(
+                "Another device answers at 07 (EWT-Klappe); Home Assistant does not write"
+            )
+        try:
+            check_write(record, byte, data)
+        except ValueError as err:
+            raise HomeAssistantError(str(err)) from err
+        with self._serial_lock:
+            realcom = self._transport is not None and bool(self._transport.realcom)
+        if realcom and any(0xFA in frame for frame in write_frames(record, byte, data)):
+            raise HomeAssistantError("This write contains FA, which REAL_COM cannot carry yet")
+        async with self._xor_write_lock:
+            with self._responder_lock:
+                responder = self._responder
+                if responder is None or not responder.joined:
+                    raise HomeAssistantError(
+                        "The Novus does not poll 07: tick EWT-Klappe at the panel "
+                        "(and the unit must not be in standby)"
+                    )
+                try:
+                    job = responder.request_write(record, data, monotonic(), byte=byte)
+                except ValueError as err:
+                    raise HomeAssistantError(str(err)) from err
+            while True:
+                await asyncio.sleep(0.05)
+                with self._responder_lock:
+                    responder.tick(monotonic())
+                    if job.done:
+                        break
+            if job.state != "sent":
+                raise HomeAssistantError(f"The Novus did not take the write: {job.reason}")
+            for _ in range(40):
+                seen = self._panel_records.get(record)
+                if seen and seen[0] > job.sent_at and seen[1][byte - 1 : byte - 1 + len(data)] == data:
+                    return
+                await asyncio.sleep(0.05)
+            raise HomeAssistantError(
+                "The write was sent, but the Novus did not pass it on to the panel within 2 s"
+            )
 
     def transport_info(self) -> dict[str, Any]:
         """Return how the current bridge connection is framed, for diagnostics."""

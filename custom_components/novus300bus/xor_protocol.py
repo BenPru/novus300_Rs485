@@ -156,7 +156,7 @@ class NovusXorParser:
     """Validate XOR frames and decode the known pages for the detected panel."""
 
     def __init__(
-        self, panel: str | None = None, on_frame: Callable[[bytes], None] | None = None
+        self, panel: str | None = None, on_frame: Callable[[bytes], bool | None] | None = None
     ) -> None:
         if panel is not None and panel not in PANELS:
             raise ValueError(f"Unknown XOR panel: {panel}")
@@ -175,7 +175,8 @@ class NovusXorParser:
         self._discarded = 0
         self._checksum_errors = 0
         self._last_update = float("-inf")
-        # Called with every valid frame in the reader thread (the 07 responder hooks in here).
+        # Called with every valid frame in the reader thread (the 07 responder hooks in here);
+        # returning True marks the frame as our own echo, which is then not decoded.
         self.on_frame = on_frame
         self._fault: int | None = None
         self._ewt_enabled: bool | None = None
@@ -209,8 +210,8 @@ class NovusXorParser:
                         del self._buffer[:size]
                         self._frames += 1
                         self._counts[f"{frame[0]:02x}:{frame[2]:02x}"] += 1
-                        if self.on_frame is not None:
-                            self.on_frame(frame)
+                        if self.on_frame is not None and self.on_frame(frame):
+                            continue  # our own frame, echoed by the adapter: not bus traffic
                         values = self._track_bus(frame)
                         values.update(self._detect(frame))
                         values.update(self._decode(frame))

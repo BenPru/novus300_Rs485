@@ -41,6 +41,15 @@ JOIN_POLLS = 3  # non-scan polls to 07 that show EWT-Klappe is ticked
 WRITE_TIMEOUT = 8.0  # the keep-alive keeps answering up to 5 s after a host comes back
 
 
+# The writes Home Assistant may make: (record, first byte) -> (length, allowed values, what).
+# Only writes proven from 07 on the unit (16./17.12.2026); more after their live tests.
+XOR_WRITES: dict[tuple[int, int], tuple[int, frozenset[int], str]] = {
+    (0x00, 9): (1, frozenset({0, 1, 2, 3, 4, 5, 6, 8}), "mode (0 on, 1-3 levels, 4 boost, 5 away, 6 auto, 8 standby)"),
+    (0x40, 1): (1, frozenset(range(150, 256)), "bypass upper threshold, 0.1 degC (low byte; 15.0-25.5)"),
+    (0xA0, 1): (1, frozenset({0x00}), "untick EWT-Klappe (leave the bus cleanly)"),
+}
+
+
 def build(dest: int, kind: int, payload: bytes = b"") -> bytes:
     """[dest][len][kind][payload][XOR], the XOR over the whole frame being fe."""
     frame = bytes((dest, len(payload), kind)) + bytes(payload)
@@ -49,6 +58,23 @@ def build(dest: int, kind: int, payload: bytes = b"") -> bytes:
 
 POLL_REPLY = build(MASTER, 0x02, bytes((ADDRESS, 0x01, 0x00)))  # 01 03 02 07 01 00 f8
 PAGE_ACK = build(MASTER, 0x0F)  # 01 00 0f f0
+
+
+def check_write(record: int, byte: int, data: bytes) -> str:
+    """Return what a whitelisted write does; raise ValueError for any other write."""
+    spec = XOR_WRITES.get((record, byte))
+    if spec is None:
+        raise ValueError(f"writing record {record:02x} byte {byte} is not supported")
+    length, allowed, what = spec
+    if len(data) != length or any(value not in allowed for value in data):
+        raise ValueError(f"value {data.hex(' ')} not allowed for {what}")
+    return what
+
+
+def write_frames(record: int, byte: int, data: bytes) -> tuple[bytes, bytes]:
+    """The poll reply with the request and the data frame such a write sends."""
+    request = build(MASTER, 0x02, bytes((request_flag(request_page(record)), 0x01, 0x00)))
+    return request, build(MASTER, DATA, bytes((record + byte - 1,)) + bytes(data))
 
 
 def request_page(record: int) -> int:

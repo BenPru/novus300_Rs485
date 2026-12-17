@@ -14,6 +14,8 @@ HARDWARE_PROFILES: Final = (PROFILE_CRC16, PROFILE_XOR)
 LEGACY_PROFILE_XOR_TFT: Final = "xor_tft"
 # Detected XOR panel ("led" or "tft"), saved in the entry data.
 CONF_XOR_PANEL: Final = "xor_panel"
+# XOR, TFT panel: answer 07 (EWT-Klappe) and write through it; off unless the user enables it.
+CONF_XOR_WRITE: Final = "xor_write"
 # XOR beta sensors that are not created (and are removed from the registry): the
 # per-second ones stay in diagnostics; on the TFT panel the stage and mode are shown
 # by the mode select instead.
