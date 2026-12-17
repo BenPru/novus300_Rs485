@@ -2,10 +2,12 @@
 
 import asyncio
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from homeassistant.exceptions import HomeAssistantError
 
+from custom_components.novus300bus.config_flow import NovusOptionsFlow
 from custom_components.novus300bus.xor_protocol import NovusXorParser
 from custom_components.novus300bus.xor_responder import POLL_REPLY, XorResponder, build
 
@@ -164,7 +166,7 @@ class WriteTest(unittest.IsolatedAsyncioTestCase):
             ((0x20, 4, b"\x01"), "not supported"),
             ((0x00, 9, b"\x07"), "not allowed"),
             ((0x00, 9, b"\x01\x02"), "not allowed"),
-            ((0xA0, 1, b"\x02"), "not allowed"),
+            ((0xA0, 1, b"\x00"), "not supported"),  # unticking: only the full record, see leave
         ):
             with self.assertRaisesRegex(HomeAssistantError, message):
                 await self.bus.co.async_write_xor(*args)
@@ -210,6 +212,125 @@ class WriteTest(unittest.IsolatedAsyncioTestCase):
         with patch("custom_components.novus300bus.coordinator.asyncio.sleep", fast_sleep):
             with self.assertRaisesRegex(HomeAssistantError, "did not pass it on"):
                 await self.write(0x00, 9, b"\x02", master)
+
+
+# Record a0 with EWT-Klappe ticked, as on the unit (16.12.2026).
+RECORD_A0 = bytes.fromhex("02 32 00 dc 00 05") + bytes(10)
+
+
+def clock_frame(fault=0):
+    return build(0x00, 0x00, bytes((fault, 0x00, 0x20, 0x23, 0x00, 0x14, 0x12, 0x26, 0x01, 0x01)))
+
+
+class LeaveTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.bus = Bus()
+        self.addCleanup(self.bus.stop)
+
+    async def test_untick_writes_the_full_record_a0_as_tested(self):
+        self.bus.join()
+        self.bus.send(build(0x07, 0x04, b"\x00" + RECORD_A0))  # dump page 00 = record a0
+
+        async def master():
+            self.assertEqual(self.bus.send(POLL07), [build(0x01, 0x02, b"\x87\x01\x00")])
+            data = self.bus.send(build(0x07, 0x03, b"\x00\x10"), 0.005)
+            # 16.12.2026, 1524 s: data 01 11 04 a0 00 32 00 dc 00 05 00 ...
+            self.assertEqual(data[0].hex(" ")[:29], "01 11 04 a0 00 32 00 dc 00 05")
+            self.bus.send(build(0x02, 0x04, b"\xa0\x00" + RECORD_A0[1:]), 0.05)  # copy to the panel
+
+        task = asyncio.create_task(self.bus.co.async_leave_xor())
+        await asyncio.sleep(0.01)
+        await master()
+        await task
+
+    async def test_untick_needs_record_a0(self):
+        self.bus.join()
+        with self.assertRaisesRegex(HomeAssistantError, "Record a0 not seen"):
+            await self.bus.co.async_leave_xor()
+
+    async def test_nothing_to_leave_when_07_is_not_polled(self):
+        await self.bus.co.async_leave_xor()
+        self.assertEqual(self.bus.port.writes, [])
+
+
+class EnableCheckTest(unittest.TestCase):
+    def test_problems_before_enabling(self):
+        bus = Bus(write=False)
+        self.addCleanup(bus.stop)
+        co = bus.co
+        self.assertIn("No data from the bus", " ".join(co.xor_write_problems(False)))
+        bus.send(clock_frame(0x61))
+        self.assertIn("fault 097", " ".join(co.xor_write_problems(False)))
+        bus.send(clock_frame(0))
+        self.assertEqual(co.xor_write_problems(False), [])
+        self.assertEqual(co.xor_write_status(True), "Bereit zum Einschalten.")
+        bus.send(FOREIGN_REPLY)
+        self.assertIn("Another device answers at 07", " ".join(co.xor_write_problems(False)))
+        co._transport = SimpleNamespace(realcom=True)
+        self.assertIn("REAL_COM", " ".join(co.xor_write_problems(False)))
+
+    def test_status_while_enabled(self):
+        bus = Bus()
+        self.addCleanup(bus.stop)
+        self.assertIn("waiting for EWT-Klappe", bus.co.xor_write_status(False))
+        bus.join()
+        self.assertIn("Active", bus.co.xor_write_status(False))
+
+
+class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
+    def flow(self, panel="tft", enabled=False):
+        co = coordinator()
+        co._config = {"hardware_profile": "xor", "xor_panel": panel}
+        co.xor_write_problems = Mock(return_value=[])
+        co.xor_write_status = Mock(return_value="Ready to enable.")
+        co.async_leave_xor = AsyncMock()
+        entry = SimpleNamespace(
+            options={"hardware_profile": "xor", **({"xor_write": True} if enabled else {})},
+            data={"xor_panel": panel}, runtime_data=co,
+        )
+        flow = NovusOptionsFlow(entry)
+        flow.hass = SimpleNamespace(config=SimpleNamespace(language="en"))
+        flow.async_show_form = Mock(side_effect=lambda **kwargs: kwargs)
+        flow.async_show_menu = Mock(side_effect=lambda **kwargs: kwargs)
+        flow._save = Mock(return_value={"type": "create_entry"})
+        return flow, co
+
+    async def test_menu_offers_writing_only_with_the_tft_panel(self):
+        flow, _ = self.flow()
+        self.assertIn("xor_write", (await flow.async_step_init())["menu_options"])
+        flow, _ = self.flow(panel="led")
+        self.assertNotIn("xor_write", (await flow.async_step_init())["menu_options"])
+
+    async def test_form_shows_the_status(self):
+        flow, _ = self.flow()
+        form = await flow.async_step_xor_write()
+        self.assertEqual(form["description_placeholders"], {"status": "Ready to enable."})
+
+    async def test_enable_after_the_check(self):
+        flow, co = self.flow()
+        await flow.async_step_xor_write({"xor_write": True})
+        flow._save.assert_called_once_with({"xor_write": True})
+
+    async def test_enable_refused_with_the_reasons(self):
+        flow, co = self.flow()
+        co.xor_write_problems.return_value = ["The unit shows fault 097: clear it first."]
+        form = await flow.async_step_xor_write({"xor_write": True})
+        self.assertEqual(form["errors"], {"base": "xor_write_blocked"})
+        self.assertIn("fault 097", form["description_placeholders"]["status"])
+        flow._save.assert_not_called()
+
+    async def test_disable_unticks_first(self):
+        flow, co = self.flow(enabled=True)
+        await flow.async_step_xor_write({"xor_write": False})
+        co.async_leave_xor.assert_awaited_once()
+        flow._save.assert_called_once_with({"xor_write": False})
+
+    async def test_disable_stays_on_when_untick_fails(self):
+        flow, co = self.flow(enabled=True)
+        co.async_leave_xor.side_effect = HomeAssistantError("no grant after 40 requests")
+        form = await flow.async_step_xor_write({"xor_write": False})
+        self.assertEqual(form["errors"], {"base": "xor_leave_failed"})
+        flow._save.assert_not_called()
 
 
 _real_sleep = asyncio.sleep

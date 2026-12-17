@@ -14,6 +14,7 @@ from homeassistant.helpers import selector
 from .protocol import PARAMETER_LIMITS, bypass_is_present
 from .const import (
     CONF_HARDWARE_PROFILE,
+    CONF_XOR_WRITE,
     DEFAULT_HARDWARE_PROFILE,
     HARDWARE_PROFILES,
     XOR_PROFILES,
@@ -396,7 +397,51 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
         """Offer the settings groups as a menu."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["general"] if self._read_only else ["general", "plant", "bypass", "advanced"],
+            menu_options=(
+                (["general", "xor_write"] if self._xor_tft else ["general"])
+                if self._read_only else ["general", "plant", "bypass", "advanced"]
+            ),
+        )
+
+    @property
+    def _xor_tft(self) -> bool:
+        coordinator = getattr(self._config_entry, "runtime_data", None)
+        return bool(coordinator is not None and coordinator.xor_tft)
+
+    async def async_step_xor_write(
+        self, user_input: dict[str, bool] | None = None
+    ) -> FlowResult:
+        """Enable or disable writing via EWT-Klappe (07), XOR with the TFT panel."""
+        coordinator = getattr(self._config_entry, "runtime_data", None)
+        if coordinator is None or not coordinator.xor_tft:
+            return self.async_abort(reason="not_loaded")
+        german = self._german()
+        enabled = bool(self._value(CONF_XOR_WRITE, False))
+        errors: dict[str, str] = {}
+        status = coordinator.xor_write_status(german)
+        if user_input is not None:
+            wanted = bool(user_input[CONF_XOR_WRITE])
+            if wanted and not enabled:
+                problems = coordinator.xor_write_problems(german)
+                if not problems:
+                    return self._save({CONF_XOR_WRITE: True})
+                errors["base"] = "xor_write_blocked"
+                status = " ".join(problems)
+            elif not wanted and enabled:
+                try:
+                    await coordinator.async_leave_xor()
+                except HomeAssistantError as err:
+                    errors["base"] = "xor_leave_failed"
+                    status = str(err)
+                else:
+                    return self._save({CONF_XOR_WRITE: False})
+            else:
+                return self._save({CONF_XOR_WRITE: wanted})
+        return self.async_show_form(
+            step_id="xor_write",
+            data_schema=vol.Schema({vol.Required(CONF_XOR_WRITE, default=enabled): bool}),
+            errors=errors,
+            description_placeholders={"status": status},
         )
 
     @property

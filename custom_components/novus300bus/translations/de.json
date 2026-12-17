@@ -69,7 +69,8 @@
           "general": "Allgemein und Anlageneinstellungen",
           "plant": "Anlagenparameter",
           "bypass": "Bypass und Sommerlüftung",
-          "advanced": "Erweitert: Parameterblock (nur lesen)"
+          "advanced": "Erweitert: Parameterblock (nur lesen)",
+          "xor_write": "Schreibzugang über EWT-Klappe (Beta)"
         }
       },
       "general": {
@@ -193,10 +194,18 @@
           "missing_recheck": "Erneut prüfen",
           "missing_open": "Trotzdem öffnen"
         }
+      },
+      "xor_write": {
+        "title": "Schreibzugang über EWT-Klappe (Beta)",
+        "description": "Home Assistant antwortet am Novus-Bus als EWT-Klappe (Adresse 07) und kann dann schreiben, z. B. den Modus umschalten. Nur mit TFT-Bedienteil.\n\n1. Hier einschalten und speichern.\n2. Am Bedienteil unter Setup die EWT-Klappe anhaken. Home Assistant antwortet nach wenigen Sekunden.\n\n**Wichtig:** Ist Home Assistant länger als etwa 10 Sekunden weg (Neustart, Update, Absturz), zeigt die Novus Fehler 097 und fragt ihre Lüftermodule nicht mehr ab. Beheben: EWT-Klappe am Bedienteil abhaken (sofort) oder die Anlage 30 Sekunden vom Netz trennen. Mit angehakter EWT-Klappe startet die Anlage nach einem Stromausfall außerdem erst, wenn Adresse 07 antwortet.\n\nBeides vermeidet der optionale Keep-alive (`novus_keepalive.py`) auf einem Gerät, das immer läuft (NAS, Raspberry Pi). Er antwortet an 07 nur, solange Home Assistant es nicht tut.\n\nBeim Ausschalten wird die EWT-Klappe für Sie abgehakt.\n\nStatus: {status}",
+        "data": {
+          "xor_write": "Über EWT-Klappe schreiben"
+        }
       }
     },
     "abort": {
-      "read_only": "Das XOR-Hardware-/Firmwareprofil ist nur lesend; Anlagenkonfiguration und Anlagenneustart sind gesperrt."
+      "read_only": "Das XOR-Hardware-/Firmwareprofil ist nur lesend; Anlagenkonfiguration und Anlagenneustart sind gesperrt.",
+      "not_loaded": "Nicht mit dem Bus verbunden."
     },
     "error": {
       "levels_order": "Es muss gelten: 17 % ≤ Stufe 1 < Stufe 2 < Stufe 3 ≤ 100 %.",
@@ -204,7 +213,9 @@
       "write_failed": "Schreiben in die Anlage fehlgeschlagen.",
       "invalid_number": "Wert mit einer Nachkommastelle im zulässigen Bereich eingeben (Hysterese in 0,5-Schritten).",
       "invalid_imbalance": "Prozentwert von -50 bis 50 in 0,5er-Schritten eingeben.",
-      "configuration_unknown": "Die Anlagenkonfiguration wurde noch nicht empfangen. Zuerst am Bedienteil die Bypass-Seite öffnen."
+      "configuration_unknown": "Die Anlagenkonfiguration wurde noch nicht empfangen. Zuerst am Bedienteil die Bypass-Seite öffnen.",
+      "xor_write_blocked": "Schreiben lässt sich gerade nicht einschalten; siehe Status unten.",
+      "xor_leave_failed": "EWT-Klappe konnte nicht abgehakt werden; am Bedienteil abhaken, dann hier ausschalten."
     }
   },
   "entity": {

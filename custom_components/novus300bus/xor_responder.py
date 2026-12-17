@@ -46,8 +46,17 @@ WRITE_TIMEOUT = 8.0  # the keep-alive keeps answering up to 5 s after a host com
 XOR_WRITES: dict[tuple[int, int], tuple[int, frozenset[int], str]] = {
     (0x00, 9): (1, frozenset({0, 1, 2, 3, 4, 5, 6, 8}), "mode (0 on, 1-3 levels, 4 boost, 5 away, 6 auto, 8 standby)"),
     (0x40, 1): (1, frozenset(range(150, 256)), "bypass upper threshold, 0.1 degC (low byte; 15.0-25.5)"),
-    (0xA0, 1): (1, frozenset({0x00}), "untick EWT-Klappe (leave the bus cleanly)"),
 }
+# Unticking EWT-Klappe from 07 (16.12.2026, 1524 s): the full record a0 as the master has it,
+# with byte 1 = 00 (request 87 01 00, grant 00 10, data 01 11 04 a0 00 32 ...); see untick_record.
+EWT_RECORD = 0xA0
+
+
+def untick_record(current: bytes) -> bytes:
+    """Record a0 with EWT-Klappe unticked; raise ValueError unless it is ticked now."""
+    if len(current) != 16 or current[0] != 0x02:
+        raise ValueError(f"record a0 does not show EWT-Klappe ticked: {current.hex(' ')}")
+    return b"\x00" + bytes(current[1:])
 
 
 def build(dest: int, kind: int, payload: bytes = b"") -> bytes:

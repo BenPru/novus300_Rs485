@@ -69,7 +69,8 @@
           "general": "General and unit settings",
           "plant": "Plant parameters",
           "bypass": "Bypass and summer ventilation",
-          "advanced": "Advanced: unit parameters"
+          "advanced": "Advanced: unit parameters",
+          "xor_write": "Write access via EWT-Klappe (beta)"
         }
       },
       "general": {
@@ -193,10 +194,18 @@
           "missing_recheck": "Check again",
           "missing_open": "Open anyway"
         }
+      },
+      "xor_write": {
+        "title": "Write access via EWT-Klappe (beta)",
+        "description": "Home Assistant answers the Novus bus as the EWT-Klappe (address 07) and can then write, e.g. switch the mode. Only with the TFT panel.\n\n1. Enable this and save.\n2. At the panel, tick EWT-Klappe in Setup. Home Assistant answers within a few seconds.\n\n**Important:** if Home Assistant is away for more than about 10 seconds (restart, update, crash), the Novus shows fault 097 and stops polling its fan modules. Clear it by unticking EWT-Klappe at the panel (at once), or by switching the unit off at the mains for 30 seconds. With EWT-Klappe ticked, the unit also does not start after a power cut until address 07 answers.\n\nTo avoid both, run the optional keep-alive (`novus_keepalive.py`) on a device that is always on (NAS, Raspberry Pi). It answers 07 only while Home Assistant does not.\n\nSwitching this off unticks EWT-Klappe for you.\n\nStatus: {status}",
+        "data": {
+          "xor_write": "Write via EWT-Klappe"
+        }
       }
     },
     "abort": {
-      "read_only": "The XOR hardware/firmware profile is read-only; unit configuration and restarts are disabled."
+      "read_only": "The XOR hardware/firmware profile is read-only; unit configuration and restarts are disabled.",
+      "not_loaded": "Not connected to the bus."
     },
     "error": {
       "levels_order": "Levels must satisfy 17 % ≤ level 1 < level 2 < level 3 ≤ 100 %.",
@@ -204,7 +213,9 @@
       "write_failed": "Writing to the unit failed.",
       "invalid_number": "Enter a value with one decimal within the allowed range (hysteresis in steps of 0.5).",
       "invalid_imbalance": "Enter a percentage from -50 to 50 in steps of 0.5.",
-      "configuration_unknown": "The unit configuration has not been received. Open the bypass page on the panel first."
+      "configuration_unknown": "The unit configuration has not been received. Open the bypass page on the panel first.",
+      "xor_write_blocked": "Writing cannot be enabled now; see the status below.",
+      "xor_leave_failed": "Could not untick EWT-Klappe; untick it at the panel, then switch this off."
     }
   },
   "entity": {

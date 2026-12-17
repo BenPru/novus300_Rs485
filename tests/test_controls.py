@@ -45,6 +45,7 @@ def coordinator(values=None):
     instance._xor_write_lock = asyncio.Lock()
     instance._panel_records = {}
     instance._foreign_07 = False
+    instance._record_a0 = None
     instance._async_send = AsyncMock()
     instance.last_update_success = True
     instance.async_set_updated_data = Mock(
