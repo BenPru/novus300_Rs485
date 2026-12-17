@@ -235,9 +235,12 @@ XOR_SENSORS = (
     ),
 )
 
-# XOR, both panels: regular counters plus the bypass thresholds from page 20.
+# XOR, both panels: regular counters, filter time left and the bypass thresholds.
 XOR_COMMON_SENSORS = (
-    *(d for d in SENSORS if d.key in ("operating_time", "fan_operating_time")),
+    *(
+        d for d in SENSORS
+        if d.key in ("operating_time", "fan_operating_time", "filter_time_remaining")
+    ),
     NovusSensorDescription(
         "xor_bypass_upper_temperature", "Bypass upper threshold",
         SensorDeviceClass.TEMPERATURE,

@@ -84,13 +84,27 @@ class Replay:
         self.parser = NovusXorParser()
         transport = TransportDecoder()
         self.bytes = 0
+        # Values from the moment the panel is decided; before that a run flag 0 is
+        # "unknown" for a few frames until the third panel sign has arrived.
         self.seen: dict[str, set] = {}
         self.last: dict = {}
+        self.filter: list[tuple[int, int, int]] = []  # (seconds left, days byte, run time)
+        decided = False
         for chunk in chunks(path):
             self.bytes += len(chunk)
             for reading in self.parser.feed(transport.feed(chunk)):
-                for key, value in reading.items():
-                    self.seen.setdefault(key, set()).add(value)
+                decided = decided or "xor_panel" in reading
+                if decided:
+                    for key, value in reading.items():
+                        self.seen.setdefault(key, set()).add(value)
+                if "filter_time_remaining" in reading:
+                    item = (
+                        reading["filter_time_remaining"],
+                        reading["xor_filter_days"],
+                        reading["xor_filter_runtime"],
+                    )
+                    if not self.filter or self.filter[-1] != item:
+                        self.filter.append(item)
                 self.last.update(reading)
         self.diagnostics = self.parser.diagnostics()
 
@@ -153,6 +167,32 @@ class RecordingReplayTest(unittest.TestCase):
                 levels = [result.last.get(f"fan_level_{n}_percentage") for n in (1, 2, 3)]
                 if None not in levels:
                     self.assertTrue(17 <= levels[0] < levels[1] < levels[2] <= 100, levels)
+
+    def test_filter_time_counts_down_and_matches_the_days_byte(self):
+        for path in recordings():
+            with self.subTest(recording=path.name):
+                result = replay(path)
+                if not result.filter:
+                    continue
+                for remaining, days, runtime in result.filter:
+                    self.assertTrue(0 <= remaining <= 180 * 86400, remaining)
+                    self.assertLessEqual(abs(-(-remaining // 86400) - days), 1)
+                # Counts down, except at a filter reset (back to the interval).
+                for (before, _, run_before), (after, _, run_after) in zip(result.filter, result.filter[1:]):
+                    if run_after >= run_before:
+                        self.assertLessEqual(after, before)
+
+    def test_labelled_filter_values(self):
+        # LED: filter reset on 21.11.2026 about 16:50; 05.12. 14:00 = 76.2 days left (byte 77).
+        if path := find("boost-expiry-stage2.json"):
+            remaining, days, _ = replay(path).filter[-1]  # after page 10 (interval)
+            self.assertEqual(days, 77)
+            self.assertAlmostEqual(remaining / 86400, 76.22, places=2)
+        # TFT: filter reset during tick_ewt (0 days, counter at 90 days, then 90 days).
+        if path := find("tick_ewt.log"):
+            values = replay(path).filter
+            self.assertEqual(values[0], (0, 0, 90 * 86400))
+            self.assertEqual(values[-1][:2], (90 * 86400, 90))
 
     def test_labelled_led_recordings(self):
         cases = {

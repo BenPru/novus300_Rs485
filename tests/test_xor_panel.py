@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock
 
 from custom_components.novus300bus.xor_protocol import (
+    PANEL_FIRST_EVIDENCE,
     PANEL_SWITCH_EVIDENCE,
     NovusXorParser,
     panel_evidence,
@@ -65,7 +66,7 @@ class PanelDetectionTest(unittest.TestCase):
         self.assertNotIn("ventilation_mode", values)
         self.assertNotIn("xor_fan_stage", values)
         self.assertEqual(values["run_state"], "running")
-        values = feed(parser, FAN_STATUS_LED)
+        values = feed(parser, *[FAN_STATUS_LED] * PANEL_FIRST_EVIDENCE)
         self.assertEqual(parser.panel, "led")
         self.assertEqual(values["xor_panel"], "led")
         self.assertEqual(values["xor_fan_stage"], 1)
@@ -74,10 +75,26 @@ class PanelDetectionTest(unittest.TestCase):
     def test_same_page_means_stage_3_on_the_tft_panel(self):
         parser = NovusXorParser()
         feed(parser, AMBIGUOUS_P00)
-        values = feed(parser, FAN_STATUS_TFT)
+        values = feed(parser, *[FAN_STATUS_TFT] * PANEL_FIRST_EVIDENCE)
         self.assertEqual(values["xor_panel"], "tft")
         self.assertEqual(values["ventilation_mode"], "level_3")
         self.assertNotIn("xor_operating_mode", values)
+
+    def test_first_decision_needs_three_agreeing_and_no_contradicting_signs(self):
+        parser = NovusXorParser()
+        feed(parser, *[FAN_STATUS_TFT] * (PANEL_FIRST_EVIDENCE - 1))
+        self.assertIsNone(parser.panel)
+        feed(parser, FAN_STATUS_LED, *[FAN_STATUS_TFT] * 10)
+        self.assertIsNone(parser.panel)  # mixed signs: stay undecided, see diagnostics
+        self.assertEqual(parser.diagnostics()["panel_evidence"], {"tft": 12, "led": 1})
+
+    def test_standby_clock_is_stopped_once_decided(self):
+        parser = NovusXorParser()
+        clock_standby = frame(0x00, 0x00, "00 18 20 23 00 14 12 26 08 00")
+        values = feed(parser, clock_standby)
+        self.assertEqual(values["run_state"], "unknown")  # one sign so far
+        values = feed(parser, *[FAN_STATUS_TFT] * PANEL_FIRST_EVIDENCE)
+        self.assertEqual(values["run_state"], "stopped")
 
     def test_saved_panel_is_kept_against_a_few_contradicting_signs(self):
         parser = NovusXorParser(panel="tft")
@@ -94,6 +111,33 @@ class PanelDetectionTest(unittest.TestCase):
         values = feed(parser, FAN_STATUS_LED)
         self.assertEqual(parser.panel, "led")
         self.assertEqual(values["xor_panel"], "led")
+
+
+class FilterTest(unittest.TestCase):
+    def test_filter_time_from_counter_and_days_byte(self):
+        parser = NovusXorParser()
+        # LED unit on 05.12.2026: byte 3 = 77 days, counter 6615 x 3 min.
+        page = frame(0x04, 0x04, "00 03 01 4d 00 7f 00 00 03 00 d7 19 00 07 04 01 00")
+        values = feed(parser, page)
+        self.assertEqual(values["xor_filter_days"], 77)
+        self.assertEqual(values["xor_filter_runtime"], 6615 * 180)
+        self.assertEqual(values["filter_time_remaining"], 77 * 86400)  # interval not known yet
+        p10 = frame(0x04, 0x04, "10 11 32 50 09 00 0f 00 11 00 0f 0f 5a 02 64 01 00")
+        values = feed(parser, p10)
+        self.assertEqual(values["xor_filter_interval_days"], 90)
+        self.assertEqual(values["filter_time_remaining"], 90 * 86400 - 6615 * 180)
+
+    def test_disagreeing_interval_falls_back_to_whole_days(self):
+        parser = NovusXorParser()
+        feed(parser, frame(0x04, 0x04, "10 11 32 50 09 00 0f 00 11 00 0f 0f b4 02 64 01 00"))  # 180
+        values = feed(parser, frame(0x04, 0x04, "00 03 01 4d 00 7f 00 00 03 00 d7 19 00 07 04 01 00"))
+        self.assertEqual(values["filter_time_remaining"], 77 * 86400)
+
+    def test_due_filter_is_zero(self):
+        values = feed(NovusXorParser(), frame(0x04, 0x04, "10 26 37 4a 08 00 0e 00 0e 00 2d 2d 5a 02 64 01 00"),
+                      frame(0x04, 0x04, "00 01 01 00 04 7f 00 00 01 00 c0 a8 00 01 01 00 00"))
+        self.assertEqual(values["filter_time_remaining"], 0)
+        self.assertEqual(values["xor_filter_runtime"], 90 * 86400)
 
 
 class PanelSavingTest(unittest.TestCase):

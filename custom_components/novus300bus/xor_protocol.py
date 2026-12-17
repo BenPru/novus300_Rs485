@@ -21,7 +21,9 @@ FRAME_LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: tuple(
 PANEL_LED = "led"
 PANEL_TFT = "tft"
 PANELS = (PANEL_LED, PANEL_TFT)
-# A saved panel is replaced only after this many contradicting and no supporting signs.
+# The first decision needs this many agreeing and no contradicting signs; a saved panel
+# is replaced only after PANEL_SWITCH_EVIDENCE contradicting and no supporting signs.
+PANEL_FIRST_EVIDENCE = 3
 PANEL_SWITCH_EVIDENCE = 20
 
 # LED panel: unit 04 page 00, offsets in the data after the page byte.
@@ -52,6 +54,16 @@ SETTINGS = {
 }
 BYPASS = {1: "xor_bypass_upper_temperature", 3: "xor_bypass_lower_temperature"}  # page 20
 COUNTERS = {3: "operating_time", 8: "fan_operating_time"}  # address 02 page f0
+
+# Both panels, unit 04 page 00 (17.12.2026, all recordings): byte 3 = whole filter days left
+# (90 after a reset, 0 when due), bytes 10-11 = run time since the filter reset in 3-minute
+# steps, capped at the interval (43200 = 90 days). Page 10 byte 12 = 90 on both units,
+# probably the filter interval in days (not panel-confirmed): used only while it agrees
+# with byte 3.
+FILTER_DAYS_BYTE = 3
+FILTER_COUNTER_BYTES = slice(10, 12)
+FILTER_COUNTER_STEP = 180  # seconds
+FILTER_INTERVAL_BYTE = 12  # page 10
 
 # Fan-slave poll reply `04 06 xx`, status byte seen on each unit (all recordings to 17.12.2026).
 FAN_STATUS_LED = {0x15}
@@ -106,6 +118,7 @@ class NovusXorParser:
         self._counts: Counter[str] = Counter()
         self._pages: OrderedDict[str, str] = OrderedDict()
         self._last_fan_page: bytes | None = None
+        self._filter_interval_days: int | None = None
         self._last_clock_payload: bytes | None = None
         self._clock: str | None = None
         self._frames = 0
@@ -160,8 +173,11 @@ class NovusXorParser:
         self._evidence[panel] += 1
         if panel == self._panel:
             return {}
-        other = self._evidence[self._panel] if self._panel else 0
-        if self._panel is not None and (other or self._evidence[panel] < PANEL_SWITCH_EVIDENCE):
+        if self._panel is None:
+            others = sum(n for p, n in self._evidence.items() if p != panel)
+            if others or self._evidence[panel] < PANEL_FIRST_EVIDENCE:
+                return {}
+        elif self._evidence[self._panel] or self._evidence[panel] < PANEL_SWITCH_EVIDENCE:
             return {}
         self._panel, self._panel_reason = panel, reason
         values: dict[str, NovusValue] = {"xor_panel": panel}
@@ -227,9 +243,16 @@ class NovusXorParser:
         values: dict[str, NovusValue] = {}
         if address == 0x04 and page == 0x00:
             self._last_fan_page = payload
+            values.update(self._decode_filter(payload))
             values.update(self._decode_fan_page(payload))
         elif address == 0x04 and page == 0x10:
             values.update({key: payload[offset] for offset, key in SETTINGS.items()})
+            interval = payload[FILTER_INTERVAL_BYTE]
+            values["xor_filter_interval_days"] = interval
+            if interval != self._filter_interval_days:
+                self._filter_interval_days = interval
+                if self._last_fan_page is not None:
+                    values.update(self._decode_filter(self._last_fan_page))
         elif address == 0x04 and page == 0x20:
             for offset, key in BYPASS.items():
                 raw = int.from_bytes(payload[offset : offset + 2], "little", signed=True)
@@ -239,6 +262,22 @@ class NovusXorParser:
                 values[key] = _duration_seconds(payload[offset : offset + 5])
             values["xor_counter_tail"] = payload[13:17].hex(" ")
         return values
+
+    def _decode_filter(self, payload: bytes) -> dict[str, NovusValue]:
+        """Filter time left: to the 3 minutes from the run-time counter, else whole days."""
+        days = payload[FILTER_DAYS_BYTE]
+        steps = int.from_bytes(payload[FILTER_COUNTER_BYTES], "little")
+        remaining = days * 86400
+        interval = self._filter_interval_days
+        if interval:
+            precise = max(0, interval * 86400 - steps * FILTER_COUNTER_STEP)
+            if abs(-(-precise // 86400) - days) <= 1:  # whole days left, rounded up
+                remaining = precise
+        return {
+            "filter_time_remaining": remaining,
+            "xor_filter_days": days,
+            "xor_filter_runtime": steps * FILTER_COUNTER_STEP,
+        }
 
     def _decode_fan_page(self, payload: bytes) -> dict[str, NovusValue]:
         """Fan slave page 00: TFT mode bytes 1/8, LED stage/air mode bytes 13/14."""
