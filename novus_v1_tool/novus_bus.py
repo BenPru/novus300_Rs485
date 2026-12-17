@@ -279,6 +279,7 @@ class Session:
         self.pause_until = 0.0  # test: answer nothing (polls, pages, grants) until this time (ms)
         self.pause_missed = 0
         self.power_on_mode: int | None = None  # armed: wake with mode 0 at power-on, then set this stage (0 = none)
+        self.byte_writes = True  # power-on wake/stage as one-byte writes of record 00 byte 9 (17.12.2026); False: full records
         self.t03_reply: bytes | None = None  # test: answer 03 (scan polls and later) with this poll-reply payload
         self.t03_joined = False  # 03 answered once: keep answering/acking until the next mains reset
         self.t03_last_poll = None
@@ -446,10 +447,13 @@ class Session:
                     stage, self.after_on_stage = self.after_on_stage, None
                     writer = next(iter(self.mine))
                     self.event(f"POWER-ON: running (run 1), setting stage {stage}")
-                    self.request_write(writer, 0x60, 0x01, 0x00, mode_record(bytes(payload), stage), now)
-                    fan = self.tracker.pages.get(0x04, {}).get(0x00)
-                    if fan:
-                        self.request_write(writer, 0x80, 0x01, 0x20, mode_fan_record(fan, stage), now, queue=True)
+                    if self.byte_writes:  # record 00 byte 9 := stage; the master keeps time and run state
+                        self.request_write(writer, 0x60, 0x01, 0x08, bytes((stage,)), now)
+                    else:
+                        self.request_write(writer, 0x60, 0x01, 0x00, mode_record(bytes(payload), stage), now)
+                        fan = self.tracker.pages.get(0x04, {}).get(0x00)
+                        if fan:
+                            self.request_write(writer, 0x80, 0x01, 0x20, mode_fan_record(fan, stage), now, queue=True)
                 job = self.unsolicited
                 if job and job["mode"] == "gap":
                     self.unsolicited = None
@@ -584,7 +588,10 @@ class Session:
                     self.after_on_stage = stage if 1 <= stage <= 6 else None
                     self.event(f"POWER-ON: first poll after a silence, requesting on (mode 0)"
                                + (f", then stage {stage} after run 1" if self.after_on_stage else ""))
-                    self.request_write(dest, 0x60, 0x01, 0x00, mode_record_now(0), now)
+                    if self.byte_writes:  # record 00 byte 9 := 00 (on); time and run byte stay as the master has them
+                        self.request_write(dest, 0x60, 0x01, 0x08, b"\x00", now)
+                    else:
+                        self.request_write(dest, 0x60, 0x01, 0x00, mode_record_now(0), now)
         if (kind == 0x01 and self.ack_only and self.pages_by[dest] == 0 and not self.resume
                 and self.poll_reply is not None and self.slow_polls >= 3):
             self.resume = True  # the master keeps polling us (start-up wait), not a scan: answer from now on

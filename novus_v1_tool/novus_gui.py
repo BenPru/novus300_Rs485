@@ -298,9 +298,9 @@ def main_page() -> None:
         ui.label("Mode (as 07, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
-            one_byte = ui.checkbox("one-byte write: record 00 byte 9 := mode (modes 1-6 and 8)", value=True)
-            only00 = ui.checkbox("record 00 byte only (tested 17.12.); untick to add record 20 byte 1", value=True)
-            also_fan = ui.checkbox("full records: also record 20 (switch fans at once; not for 0/8)", value=True)
+            one_byte = dbg(ui.checkbox("one-byte write: record 00 byte 9 := mode (modes 1-6 and 8)", value=True))
+            only00 = dbg(ui.checkbox("record 00 byte only (tested 17.12.); untick to add record 20 byte 1", value=True))
+            also_fan = dbg(ui.checkbox("full records: also record 20 (switch fans at once; not for 0/8)", value=True))
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
             dbg(ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange"))
         with ui.row().classes("items-end"):
@@ -317,10 +317,11 @@ def main_page() -> None:
                 if not e.value and s.power_on_mode is None:
                     return  # switched off by refresh() after it fired
                 s.power_on_mode = arm_mode.value if e.value else None
+                s.byte_writes = one_byte.value
                 engine.event(f"power-on mode request {'ARMED: mode ' + str(arm_mode.value) if e.value else 'disarmed'}")
             arm_sw.on_value_change(set_arm)
-        ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) requests record 00 with "
-                 "'on' (mode 0, host time); once the clock shows run 1, the stage is written as record 00 + 20 "
+        ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) writes 'on' as one byte "
+                 "(01 02 04 08 00, record 00 byte 9 := 00); once the clock shows run 1, the stage the same way "
                  "(otherwise the panel shows off). Needs Send on.").classes("text-xs")
         with dbg(ui.row().classes("items-end")):
             tick_sw = ui.switch("At next power-on: tick EWT-Klappe (in the scan)")
