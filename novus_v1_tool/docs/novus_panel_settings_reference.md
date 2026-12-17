@@ -638,6 +638,21 @@ The fan slave uses one-byte writes to the master after its grant:
 
   Bytes 2–16 of record 40 stayed as they were; no fault, no missed poll. The master treats a short write from `07` like one from the fan slave, so a setting can be changed without a copy of the record. The panel always writes full records.
 - **Mode via record 20 byte 1 alone is not enough** (`gui_20261217-123154`, 17.12.2026): `01 02 04 20 02 db` (stage 2) after grant `07 02 03 80 10`. The master forwarded record 20 to the panel (+48 ms) and the fan slave (+0.6 s, byte 1 `01` → `02`), but the clock stayed **mode 1, run 1** and the panel kept showing stage 1; the panel did not write record 00 (unlike after the fan slave's boost expiry). Next: record 00 byte 9 := mode (`01 02 04 08 0m`, request `b7`) first, then record 20 byte 1, like the full-record path.
+- **Mode by two one-byte writes works** (`gui_20261217-123635`, 17.12.2026, stage 1 → 2, user check: panel and fans at 2):
+
+  | Time | Frame | Meaning |
+  |---|---|---|
+  | 40.47 s | `01 03 02 b7 01 00 48` → grant `07 02 03 60 10` | request record 00 (page 60 in 07 numbering) |
+  | 40.51 s | `01 02 04 08 02 f3` | record 00 byte 9 := `02` |
+  | 40.55 s | master → `02` page 00: `02 06 0d 0c 03 11 0c 1a 02 01 …` | master's record 00 to the panel: its own time, mode `02`, run `01` |
+  | 40.66 s | `01 03 02 c7 01 00 38` → grant `07 02 03 80 10` | request record 20 |
+  | 40.69 s | `01 02 04 20 02 db` | record 20 byte 1 := `02`; master → panel page 20 at 40.74 s |
+  | 40.87 s | clock **mode 2, run 1** | first clock after the write |
+  | 43.61 s | panel `82 10` → grant → `01 11 04 00 02 08 26 0c 03 11 0c 1a 02 01 …` | the panel writes record 00 itself (mode 2, run 1) |
+  | 43.69 s | master → `04` p00: bytes 1 and 8 `01` → `02` | fan slave switched |
+
+  - The master takes record 00 byte 9 as the mode and keeps its time and run state, so the run-state byte is never at risk.
+  - The fan slave got the new mode only after the panel's own write (3.2 s), not directly from our record 20 byte. Record 00 byte 9 alone may therefore be enough; not tested.
 - The LED-unit sequence below (#10) was decoded with the old parser; it may contain short frames to `01` as well.
 
 ### Write handshake: the fan slave can write too (boost expiry)
