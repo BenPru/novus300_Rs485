@@ -58,7 +58,7 @@ from .const import (
     FAN_IMBALANCE_KEYS,
 )
 from .capture import PassiveRecording
-from .xor_protocol import PANEL_TFT, PANELS, TFT_MODES, NovusXorParser, bus_device, fault_device
+from .xor_protocol import PANEL_TFT, PANELS, TFT_MODE_VALUES, TFT_MODES, NovusXorParser, bus_device, fault_device
 from .xor_responder import EWT_RECORD, XorResponder, build as xor_build, check_write, untick_record, write_frames
 from .protocol import (
     MODE_REQUEST_VALUES,
@@ -223,7 +223,12 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
     def ensure_writable(self) -> None:
         """Fail before any transmission or optimistic local mutation."""
         if self.read_only:
-            raise HomeAssistantError("The XOR hardware/firmware profile is read-only")
+            raise HomeAssistantError(
+                "The XOR profile is read-only here; with the TFT panel, enable write access "
+                "via EWT-Klappe in the integration options"
+                if self.xor_tft and not self.xor_write_enabled
+                else "The XOR hardware/firmware profile is read-only"
+            )
 
     def start_passive_recording(self) -> None:
         """Record received bytes only, using the existing reader connection."""
@@ -621,6 +626,9 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     async def async_set_ventilation_mode(self, mode: str) -> None:
         """Request a ventilation mode and wait until the unit reports it."""
+        if self.xor_write_enabled:
+            await self._async_set_xor_mode(mode)
+            return
         self.ensure_writable()
         if mode not in MODE_REQUEST_VALUES:
             raise HomeAssistantError(f"Unsupported ventilation mode: {mode}")
@@ -636,8 +644,24 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                     return
         raise HomeAssistantError(f"Novus did not confirm ventilation mode {mode}")
 
+    async def _async_set_xor_mode(self, mode: str) -> None:
+        """XOR: record 00 byte 9 := mode through 07 (tested 16./17.12.2026), then wait for it."""
+        raw = TFT_MODE_VALUES.get(mode)
+        if raw is None:
+            raise HomeAssistantError(f"Unsupported ventilation mode: {mode}")
+        await self.async_write_xor(0x00, 9, bytes((raw,)))
+        # The master took it (panel copy); the unit reports the mode with the next fan page.
+        for _ in range(16):
+            if self._values.get("ventilation_mode") == mode:
+                return
+            await asyncio.sleep(0.5)
+        raise HomeAssistantError(f"Novus took mode {mode} but did not report it within 8 s")
+
     async def async_set_power(self, on: bool) -> None:
         """Switch the unit on or off and wait until it reports the new state."""
+        if self.xor_write_enabled:
+            await self._async_set_xor_power(on)
+            return
         self.ensure_writable()
         wanted = ("running", "starting") if on else ("stopped",)
         for _ in range(3):
@@ -649,6 +673,25 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         raise HomeAssistantError(
             f"Novus did not confirm switching {'on' if on else 'off'}"
         )
+
+    async def _async_set_xor_power(self, on: bool) -> None:
+        """XOR: off = standby (mode 8). On is not possible: in standby 07 is not polled."""
+        state = self._values.get("run_state")
+        if on:
+            if state in ("running", "starting"):
+                return
+            raise HomeAssistantError(
+                "Home Assistant cannot switch the Novus on: in standby it does not poll "
+                "EWT-Klappe (07). Switch it on at the panel."
+            )
+        if state == "stopped":
+            return
+        await self.async_write_xor(0x00, 9, bytes((TFT_MODE_VALUES["standby"],)))
+        for _ in range(20):
+            if self._values.get("run_state") == "stopped":
+                return
+            await asyncio.sleep(0.5)
+        raise HomeAssistantError("Novus took standby but did not report it within 10 s")
 
     @callback
     def _async_daily_time_sync(self, now: datetime) -> None:
@@ -733,6 +776,8 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     async def async_restore_settings(self, keep: str | None = None) -> None:
         """Write back the original values of all temporary settings but `keep`."""
+        if self.xor_write_enabled:
+            return  # XOR: no temporary settings
         self.ensure_writable()
         for key, original in self.temporary_settings().items():
             if key == keep:

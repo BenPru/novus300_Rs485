@@ -333,6 +333,82 @@ class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
         flow._save.assert_not_called()
 
 
+class EntityWriteTest(unittest.IsolatedAsyncioTestCase):
+    """Mode select, power switch and boost button on XOR with write access."""
+
+    def setUp(self):
+        self.bus = Bus()
+        self.addCleanup(self.bus.stop)
+        self.bus.join()
+
+    async def run_write(self, call, value, after):
+        """Run a coordinator call; play the master: request, grant, panel copy, then `after`."""
+        task = asyncio.create_task(call)
+        await asyncio.sleep(0.01)
+        self.assertEqual(self.bus.send(POLL07)[0][3], 0xB7)
+        data = self.bus.send(build(0x07, 0x03, b"\x60\x10"), 0.005)
+        self.assertEqual(data, [build(0x01, 0x04, bytes((0x08, value)))])
+        record = bytearray(16)
+        record[8] = value
+        self.bus.send(build(0x02, 0x04, b"\x00" + bytes(record)), 0.05)
+        await asyncio.sleep(0.06)
+        after()
+        await task
+
+    async def test_mode_select_writes_record_00_byte_9(self):
+        co = self.bus.co
+        for mode, value in (("level_2", 2), ("boost", 4), ("away", 5), ("automatic", 6)):
+            with self.subTest(mode=mode):
+                await self.run_write(
+                    co.async_set_ventilation_mode(mode), value,
+                    lambda m=mode: co._values.update(ventilation_mode=m),
+                )
+        await co.async_restore_settings()  # the select calls it; nothing to restore on XOR
+
+    async def test_power_off_is_standby(self):
+        co = self.bus.co
+        co._values["run_state"] = "running"
+        await self.run_write(
+            co.async_set_power(False), 8, lambda: co._values.update(run_state="stopped")
+        )
+
+    async def test_power_on_only_confirms_a_running_unit(self):
+        co = self.bus.co
+        co._values["run_state"] = "running"
+        await co.async_set_power(True)
+        co._values["run_state"] = "stopped"
+        with self.assertRaisesRegex(HomeAssistantError, "Switch it on at the panel"):
+            await co.async_set_power(True)
+        self.assertEqual(self.bus.port.writes[-1], POLL_REPLY)  # nothing but poll replies
+
+    async def test_unconfirmed_mode_is_an_error(self):
+        co = self.bus.co
+        with patch("custom_components.novus300bus.coordinator.asyncio.sleep", fast_sleep):
+            with self.assertRaisesRegex(HomeAssistantError, "did not report it"):
+                await self.run_write(co.async_set_ventilation_mode("level_3"), 3, lambda: None)
+
+    async def test_without_write_access_the_error_points_to_the_option(self):
+        co = coordinator()
+        co._config = {"hardware_profile": "xor", "xor_panel": "tft"}
+        with self.assertRaisesRegex(HomeAssistantError, "enable write access"):
+            await co.async_set_ventilation_mode("level_2")
+        co._config["xor_panel"] = "led"
+        with self.assertRaisesRegex(HomeAssistantError, "read-only"):
+            await co.async_set_power(False)
+
+    async def test_boost_button_only_with_write_access(self):
+        from custom_components.novus300bus.button import async_setup_entry as setup_buttons
+
+        for write, names in ((True, ["NovusPassiveRecordingButton", "NovusBoostButton"]),
+                             (False, ["NovusPassiveRecordingButton"])):
+            co = coordinator()
+            co._config = {"hardware_profile": "xor", "xor_panel": "tft", "xor_write": write}
+            entry = SimpleNamespace(data={}, options={}, runtime_data=co)
+            added = []
+            await setup_buttons(Mock(), entry, added.extend)
+            self.assertEqual([type(b).__name__ for b in added], names)
+
+
 _real_sleep = asyncio.sleep
 
 

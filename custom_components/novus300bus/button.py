@@ -20,6 +20,9 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     """Set up Novus buttons."""
     config = {**entry.data, **entry.options}
     buttons = [NovusPassiveRecordingButton(entry.runtime_data)]
+    if entry.runtime_data.read_only and entry.runtime_data.xor_write_enabled:
+        # XOR with write access via EWT-Klappe: boost is a mode write (record 00 byte 9).
+        buttons.append(NovusBoostButton(hass, entry.runtime_data, config))
     if not entry.runtime_data.read_only:
         buttons.extend([
             NovusBoostButton(hass, entry.runtime_data, config),

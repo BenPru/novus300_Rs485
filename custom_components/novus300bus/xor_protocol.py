@@ -42,6 +42,7 @@ OPERATING_MODES = {
 # TFT panel: mode numbers match the CRC16 VENTILATION_MODES, except standby, which is 8 here.
 # Byte offsets below count the page byte as byte 0.
 TFT_MODES = {**{k: v for k, v in VENTILATION_MODES.items() if k}, 8: "standby"}
+TFT_MODE_VALUES = {name: value for value, name in TFT_MODES.items()}  # for writing record 00 byte 9
 TFT_MODE_BYTE = 1  # unit 04 page 00; the clock frame carries the same value in byte 8
 TFT_LAST_STAGE_BYTE = 8  # unit 04 page 00: last manual stage, kept during standby
 
