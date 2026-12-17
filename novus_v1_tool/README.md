@@ -39,7 +39,7 @@ python3 novus_keepalive.py 192.168.178.15 4196 --send     # keep-alive for 07 (d
 Needs only Python 3.8+ (standard library). Copy the folder, then on the Pi:
 
 ```bash
-scp -r novus_keepalive.py novus_join03.py deploy commander@pi1:novus_v1_tool/   # from the Mac (mkdir novus_v1_tool on the Pi first)
+scp -r novus_keepalive.py novus_join03.py novus_realcom.py deploy commander@pi1:novus_v1_tool/   # from the Mac (mkdir novus_v1_tool on the Pi first)
 sh ~/novus_v1_tool/deploy/install_keepalive.sh          # dry run
 journalctl -u novus-keepalive -f                        # after 10 s: "frames received, ... polls to 07"
 sh ~/novus_v1_tool/deploy/install_keepalive.sh --send   # then for real

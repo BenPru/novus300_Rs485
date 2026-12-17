@@ -8,7 +8,9 @@ DIR=$(cd "$(dirname "$0")/.." && pwd)
 SEND=""
 [ "$1" = "--send" ] && SEND="--send"
 python3 -c 'import sys; assert sys.version_info >= (3, 8), "Python 3.8+ needed"'
-[ -f "$DIR/novus_keepalive.py" ] && [ -f "$DIR/novus_join03.py" ] || { echo "novus_keepalive.py / novus_join03.py missing in $DIR"; exit 1; }
+for f in novus_keepalive.py novus_join03.py novus_realcom.py; do
+  [ -f "$DIR/$f" ] || { echo "$f missing in $DIR"; exit 1; }
+done
 mkdir -p "$DIR/captures"
 sed -e "s|@USER@|$(id -un)|" -e "s|@DIR@|$DIR|g" -e "s|@SEND@|$SEND|" "$DIR/deploy/novus-keepalive.service" \
   | sudo tee /etc/systemd/system/novus-keepalive.service > /dev/null
