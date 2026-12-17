@@ -295,10 +295,11 @@ def main_page() -> None:
                  "If a fault appears: untick EWT-Klappe on the panel.").classes("text-xs")
 
     with ui.card().classes("w-full"):
-        ui.label("Mode (record 00, as 07, to the master 01)").classes("font-bold")
+        ui.label("Mode (as 07, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
-            also_fan = ui.checkbox("also record 20 (switch fans at once; not for 0/8)", value=True)
+            one_byte = ui.checkbox("one byte: record 20 byte 1 := mode, like the fan slave (1-6)", value=True)
+            also_fan = ui.checkbox("full records: also record 20 (switch fans at once; not for 0/8)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
             dbg(ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange"))
         with ui.row().classes("items-end"):
@@ -522,6 +523,9 @@ def main_page() -> None:
             ui.notify("No clock broadcast seen yet", type="negative")
             return
         mode = mode_sel.value
+        if one_byte.value and 1 <= mode <= 6:
+            confirm_mode_byte(s, mode)
+            return
         data = mode_record(s.clock_payload, mode)
         rec20 = engine.records.get(0x20)
         # Standby (8) and on (0) start/stop sequences run in the master (on: scan, dumps, fans ~7 s later),
@@ -548,6 +552,35 @@ def main_page() -> None:
                 s.request_write(0x07, req_page, 0x01, 0x00, mode_record(s.clock_payload, mode), now)
                 if fan:
                     s.request_write(0x07, 0x80, 0x01, 0x20, fan, now, queue=True)
+                dlg.close()
+
+            with ui.row():
+                ui.button("Set mode", on_click=go).props("color=red")
+                ui.button("Cancel", on_click=dlg.close)
+        dlg.open()
+
+    def confirm_mode_byte(s, mode: int) -> None:
+        """Mode 1-6 as the fan slave sets it at boost expiry: one byte, record 20 byte 1. The master
+        forwards record 20 to the panel and the fan slave; the panel then writes record 00 itself."""
+        req_page = 0x80  # record 20 in 07's numbering
+        flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+        val = bytes((mode,))
+        with engine.lock:
+            rec20 = engine.records.get(0x20)
+        with ui.dialog() as dlg, ui.card():
+            ui.label(f"Set mode {mode} = {MODES[mode]} (one byte)").classes("font-bold")
+            ui.label(f"current: {s.last_clock}, fault {fault_text(getattr(s, 'fault', 0))}").classes("font-mono")
+            if rec20:
+                ui.label(f"record 20 byte 1: {rec20['data'][0]:02x} -> {mode:02x}").classes("font-mono")
+            ui.label(f"poll reply with request: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} (page 80)").classes("font-mono")
+            ui.label("expected grant: 07 02 03 80 10").classes("font-mono")
+            ui.label(f"data frame: {build(0x01, 0x04, bytes((0x20,)) + val).hex(' ')}").classes("font-mono")
+            ui.label("Same frame as the fan slave's boost expiry (01 02 04 20 01). Expected: master sends record 20 "
+                     "to the panel and the fan slave, then the panel writes record 00 (mode, time, run state) itself "
+                     "and the clock shows the new mode. Only from a running unit (run 1).").classes("text-xs")
+
+            def go() -> None:
+                s.request_write(0x07, req_page, 0x01, 0x20, val, engine.now_ms())
                 dlg.close()
 
             with ui.row():
