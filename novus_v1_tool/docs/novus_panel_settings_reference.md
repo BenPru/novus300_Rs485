@@ -678,6 +678,21 @@ The fan slave uses one-byte writes to the master after its grant:
 
   - No page to the fan slave in those 6 s and no panel write afterwards; the master runs the stop itself.
   - After that `07` is no longer polled, so the way back is the panel (5 s press) or "At next power-on".
+- **Power-on wake by one-byte writes works** (`gui_20261217-131203`, 17.12.2026; standby by `01 02 04 08 08` at 240.70 s, mains off/on, "At next power-on" armed with stage 2):
+
+  | Time | Frame / event | Meaning |
+  |---|---|---|
+  | 297.5–298.1 s | scan 03, 06, 12–17 | power-on scan; device mask `36` |
+  | 299.22 s | `01 03 02 b7 01 00 48` → grant `07 02 03 60 10` | first slow poll to `07`: request record 00 |
+  | 299.25 s | `01 02 04 08 00 f1` | record 00 byte 9 := `00` (on) |
+  | 299.30 s | master → `02` page 00 byte 9 `08` → `00` | |
+  | 299.45 s | clock **mode 0, run 0** | |
+  | 299.58 s | clock **mode 1, run 0** | the master replaced 0 by the last stage itself (the full-record wake of 16.12. stayed at mode 0) |
+  | 313.99 s | clock **mode 1, run 1** | running 14.8 s after the write |
+  | 314.11 s | `01 02 04 08 02 f3` | stage 2; clock mode 2 run 1 at 314.30 s, fan slave byte 8 at 314.59 s, byte 1 at 316.71 s (after the panel's own record 00 write) |
+
+  - The bus clock was right after the mains cycle (13:18:08), so the master keeps its time across a power cut; the host time of the full-record wake is not needed.
+  - No fault. The whole remote cycle (standby, mains cycle, on, stage) now uses only `01 02 04 08 0m`.
 - The LED-unit sequence below (#10) was decoded with the old parser; it may contain short frames to `01` as well.
 
 ### Write handshake: the fan slave can write too (boost expiry)
