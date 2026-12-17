@@ -25,7 +25,7 @@ What is logged besides the join (see docs/novus_panel_settings_reference.md):
     and whether a joined address is among them.
 
 Replay (--replay FILE, nothing is sent, host/port not needed) runs the same analysis offline on
-    *.log   novus_timing.py / novus_join03.py format (timestamped chunks)
+    *.log   novus_timing.py / novus_bus.py format (timestamped chunks)
     *.bin   raw bus bytes (times estimated from the byte count, 9600 baud)
     *.json  Home Assistant diagnostics with passive_recording chunks (issue #10 recordings)
 
@@ -40,10 +40,10 @@ the master stalled ("Kommunikationsfehler Defroster"). Dry runs and replays as 1
 
 Procedure (Waveshare: Transfer Protocol = None, Max Interval 2 ms):
     1. Dry run, then at the panel: standby -> wait 10 s -> on. Expect 3 "would reply".
-         python3 novus_join03.py 192.168.178.15 4196 --seconds 60
+         python3 novus_bus.py 192.168.178.15 4196 --seconds 60
        (without --seconds the script runs until Ctrl+C)
     2. Real run, same panel action:
-         python3 novus_join03.py 192.168.178.15 4196 --send --seconds 300
+         python3 novus_bus.py 192.168.178.15 4196 --send --seconds 300
        Joined = the master keeps polling 03 after the scan and sends pages to 03.
     3. Stop with Ctrl+C (or let it time out). Then IMMEDIATELY switch the unit off at the
        mains for 30 s. Do NOT use standby -> on: the master keeps 03 registered across it,
@@ -56,7 +56,7 @@ the script sends ONLY page acks (01 00 0f f0) for pages to that address. Polls t
 accessory is ticked in Setup, the master sends its config page there (07: record a0, 06: record
 90); an ack should stop the communication fault (code 97 / 96). The question is whether the
 master then polls the address regularly (a poll slot = a way to request writes later).
-    1. Start:  python3 novus_join03.py 192.168.178.15 4196 --send --addr 07 --ack-only --out ack07
+    1. Start:  python3 novus_bus.py 192.168.178.15 4196 --send --addr 07 --ack-only --out ack07
     2. At the panel: Setup -> tick EWT-Klappe, save. Watch for "page 00 to 07 -> ack", polls to
        07, and "fault code". Leave it a few minutes.
     3. If a fault code appears or 04/05 stop being polled: untick EWT-Klappe (clears it at once).

@@ -6,7 +6,7 @@ The panel screenshots were taken on 14.12.2026 at 21:13–21:15 (panel clock). T
 
 ## Address roles
 
-The first byte of a frame is the **destination**. The join tests (`novus_join03.py`) confirmed this.
+The first byte of a frame is the **destination**. The join tests (`novus_bus.py`) confirmed this.
 
 | Address | Role (menu "Angeschlossene Geräte") | Evidence |
 |---|---|---|
@@ -200,7 +200,7 @@ Standby → on never changes it; a mains cycle always does. Please confirm the a
 
 ## Address bit 0x10: scan addresses 12–17 = 02–07 in a second group (`join12_13.log`)
 
-Found by replaying `join12_13.log` with `novus_join03.py --replay` (15.12.2026, bus clock ~19:43). Corrected 16.12.2026 after a closer look at the timeline: the master did **not** move `04`/`05` to `14`/`15`.
+Found by replaying `join12_13.log` with `novus_bus.py --replay` (15.12.2026, bus clock ~19:43). Corrected 16.12.2026 after a closer look at the timeline: the master did **not** move `04`/`05` to `14`/`15`.
 
 Timeline after `12` and `13` answered the power-on scan (seconds into the log):
 - 66.5 s: normal polls to `04` and `05`.
@@ -306,7 +306,7 @@ End of the second stop: 449.842 s `84 06 19` (write, p00 byte 9 `00`) → 450.03
 - Fan-slave status byte (poll reply byte 3) so far: `1d` running, `0a` frost stop, `19` frost over, `09` stopped/standby, `08` start-up, `0d` starting. Bit 0x10 = fans running, bit 0x02 = frost (or fault) active.
 - For Home Assistant: frost protection = fault byte `05` (or fan status bit 0x02), and it is not a communication fault.
 
-So **fault code = 0x5a + address** (90 + address, decimal). `00` = no fault. Home Assistant can show it from the clock frame it already reads. `novus_join03.py` logs it as "fault code …" since commit `19ac7cc`.
+So **fault code = 0x5a + address** (90 + address, decimal). `00` = no fault. Home Assistant can show it from the clock frame it already reads. `novus_bus.py` logs it as "fault code …" since commit `19ac7cc`.
 
 ### Consequences for writing
 
@@ -315,7 +315,7 @@ So **fault code = 0x5a + address** (90 + address, decimal). `00` = no fault. Hom
 
 ## EWT-Klappe at `07`: regular poll slot (`ack07.log`, `ack07_0100.log`, 16.12.2026)
 
-Two `--send` tests with `novus_join03.py --ack-only` (only page acks, and in the second run a poll reply). In both, the user ticked EWT-Klappe in Setup during the run and unticked it at the end.
+Two `--send` tests with `novus_bus.py --ack-only` (only page acks, and in the second run a poll reply). In both, the user ticked EWT-Klappe in Setup during the run and unticked it at the end.
 
 **Run 1, `ack07`: page acks only, polls unanswered**
 
@@ -369,7 +369,7 @@ Done with `novus_gui.py`, EWT-Klappe ticked, `07` answering polls with `07 01 00
 - The panel menu showed 20.5 °C and then 21.0 °C again (user check).
 - Confirms the numbering rules: the request flag carries `07`'s page (bits 3–6), the grant echoes it, the data frame uses the master's page.
 
-**Mode writes (record 00, next test).** The panel's own mode writes all have the same shape: `02 s m h wd d m y <mode> 01 00 00 00 00 00 00`, time in binary (not BCD, unlike the clock frame). Mode values seen: `01` stage 1, `04` boost, `08` standby; switching on from standby is `00 00` in bytes 9–10. `novus_join03.mode_record()` builds this from the last clock broadcast, so the clock is rewritten with its current value. Request `b7 01 00` (page 60), expected grant `07:03 60 10`, data page `00`. Stages 2/3, away (5) and automatic (6) are expected from the integration's mode numbers but not yet seen from the panel.
+**Mode writes (record 00, next test).** The panel's own mode writes all have the same shape: `02 s m h wd d m y <mode> 01 00 00 00 00 00 00`, time in binary (not BCD, unlike the clock frame). Mode values seen: `01` stage 1, `04` boost, `08` standby; switching on from standby is `00 00` in bytes 9–10. `novus_bus.mode_record()` builds this from the last clock broadcast, so the clock is rewritten with its current value. Request `b7 01 00` (page 60), expected grant `07:03 60 10`, data page `00`. Stages 2/3, away (5) and automatic (6) are expected from the integration's mode numbers but not yet seen from the panel.
 
 ### First mode write from `07`: works, but only via the panel (`gui_20261216-165834`, 16.12.2026)
 
@@ -446,7 +446,7 @@ Record a0 = `00 32 00 dc 00 05 00 …` (byte 1 `02` → `00`, EWT-Klappe not pre
 - The master **waits for `07` at start-up without a time-out and without a fault code**. The panel is not polled, so it stays dark and cannot be woken (the 5 s press has no effect).
 - As soon as `07` answered (`-182954`, GUI with Resume), the master went on at once: clock frames, mode 8, run 0 (it came back in standby, as before the power cut), panel polled 1/s again. No dump to `07` this time.
 - **Consequence: with EWT-Klappe ticked the unit does not start after a power cut unless `07` answers.** A responder for `07` must be running (or the accessory unticked) before mains power returns.
-- `novus_join03.py` now answers by itself when the master keeps polling the accessory (3 polls more than 0.5 s apart after a silence or in total), so the scan alone still never joins it.
+- `novus_bus.py` now answers by itself when the master keeps polling the accessory (3 polls more than 0.5 s apart after a silence or in total), so the scan alone still never joins it.
 
 ### Writing at power-on (`gui_20261216-183844`, 16.12.2026)
 
@@ -460,7 +460,7 @@ The first poll to `07` after the power-on scan (the master waits there) carried 
 
 - **Record 00 byte 10 is the run state**, not a constant `01`. The master sets it; the panel copies it from the master's record 00 and writes it back with every mode change. With `00` there, panel stage changes did not start the unit.
 - **Only mode 0 ("on") starts the unit.** A stage alone sets mode and stage but leaves it off. After our "on" the master kept mode 0 literally (the panel's own wake from standby showed the last stage instead; here the start state was "mode 2, run 0", which may explain the difference).
-- So a remote wake is: "on" (mode 0), then, once run 1, the stage as record 00 + record 20. `novus_join03` does this for "At next power-on" (GUI).
+- So a remote wake is: "on" (mode 0), then, once run 1, the stage as record 00 + record 20. `novus_bus` does this for "At next power-on" (GUI).
 - Device mask in the power-on dump: `b6` = 01 02 04 05 **07** (before: `36`). Bit 7 = `07`, set once `07` had answered at start-up.
 
 ### Modes 3, 5, 6 from `07` (same session, 16.12.2026)
@@ -624,7 +624,7 @@ The fan slave uses one-byte writes to the master after its grant:
 | `01 02 04 28 00 d1` | record 20 byte 9 := `00` (fault cleared) | 114× |
 | `01 02 04 20 01 d8` | record 20 byte 1 := `01` (boost over, back to stage 1) | `join03_send_20261216-120141`, 2900.82 s |
 
-- Until 17.12.2026 `novus_join03`, the GUI and the integration only accepted len `11` for type 04, so these frames were dropped as "discarded bytes" (1368 bytes overnight, 0 after the fix).
+- Until 17.12.2026 `novus_bus`, the GUI and the integration only accepted len `11` for type 04, so these frames were dropped as "discarded bytes" (1368 bytes overnight, 0 after the fix).
 - The grant (`04:03 00 10`) still says 16 bytes: it is the maximum, not the length.
 - Not yet tried from `07`: a one-byte write (e.g. record a0 byte 1, or the mode byte in record 00) would avoid rewriting the whole record. The panel always writes full records.
 - The LED-unit sequence below (#10) was decoded with the old parser; it may contain short frames to `01` as well.

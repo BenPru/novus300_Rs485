@@ -45,7 +45,7 @@ import socket
 import sys
 import time
 
-from novus_join03 import PAGE_ACK, RECORD, Frames, build, out_path, read_recording
+from novus_bus import PAGE_ACK, RECORD, Frames, build, out_path, read_recording
 
 ADDR = 0x07
 REPLY = build(0x01, 0x02, bytes((ADDR, 0x01, 0x00)))  # 01 03 02 07 01 00 f8, as the GUI answers

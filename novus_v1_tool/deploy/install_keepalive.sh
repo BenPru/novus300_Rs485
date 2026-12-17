@@ -8,7 +8,7 @@ DIR=$(cd "$(dirname "$0")/.." && pwd)
 SEND=""
 [ "$1" = "--send" ] && SEND="--send"
 python3 -c 'import sys; assert sys.version_info >= (3, 8), "Python 3.8+ needed"'
-for f in novus_keepalive.py novus_join03.py novus_realcom.py; do
+for f in novus_keepalive.py novus_bus.py novus_realcom.py; do
   [ -f "$DIR/$f" ] || { echo "$f missing in $DIR"; exit 1; }
 done
 mkdir -p "$DIR/captures"

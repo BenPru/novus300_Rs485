@@ -8,7 +8,7 @@ What is known about the bus is in [docs/novus_panel_settings_reference.md](docs/
 
 | Path | What |
 |---|---|
-| `novus_join03.py` | CLI: dry runs (passive recording), joining a scan address, accessory ack mode (`--ack-only`, `--poll-reply`), replay of recordings (`--replay`) |
+| `novus_bus.py` | bus logic used by the GUI and the keep-alive (framing, parser, recording, replay; until 17.12.2026 `novus_join03.py`), and a CLI: dry runs (passive recording), joining a scan address, accessory ack mode (`--ack-only`, `--poll-reply`), replay of recordings (`--replay`) |
 | `novus_gui.py` | Browser GUI (NiceGUI): live status, fault code, polls per address, the 16 panel records, accessory 07, writing one record |
 | `novus_keepalive.py` | keep-alive for `07`: runs next to the GUI / Home Assistant on its own converter connection and answers `07` only while nobody else does (takes over after 2 missed polls; while active it stays silent on one poll every 5 s to find out whether the real client is back). `--replay` for recordings |
 | `test_keepalive.py` | its tests against a simulated master (`.venv/bin/python -m unittest test_keepalive`) |
@@ -18,7 +18,7 @@ What is known about the bus is in [docs/novus_panel_settings_reference.md](docs/
 | `captures/` | recordings (`.log` raw chunks, `.txt` events, `.pages`, `.bin`) – local only, not in Git |
 | `screenshots/` | panel screenshots used for matching values – local only, not in Git |
 
-New logs from `novus_join03.py` and the GUI go to `captures/` when the log name has no folder. `--replay NAME` also finds files in `captures/`.
+New logs from `novus_bus.py` and the GUI go to `captures/` when the log name has no folder. `--replay NAME` also finds files in `captures/`.
 
 ## Setup
 
@@ -29,8 +29,8 @@ cd novus_v1_tool
 python3 -m venv .venv && .venv/bin/pip install nicegui   # once, only for the GUI
 .venv/bin/python novus_gui.py                             # http://localhost:8085
 .venv/bin/python novus_gui.py --debug                     # also the failed experiments (or NOVUS_GUI_DEBUG=1)
-python3 novus_join03.py 192.168.178.15 4196               # dry run until Ctrl+C
-python3 novus_join03.py --replay tick_ewt.log             # offline analysis
+python3 novus_bus.py 192.168.178.15 4196               # dry run until Ctrl+C
+python3 novus_bus.py --replay tick_ewt.log             # offline analysis
 python3 novus_keepalive.py 192.168.178.15 4196 --send     # keep-alive for 07 (dry run without --send)
 ```
 
@@ -39,7 +39,7 @@ python3 novus_keepalive.py 192.168.178.15 4196 --send     # keep-alive for 07 (d
 Needs only Python 3.8+ (standard library). Copy the folder, then on the Pi:
 
 ```bash
-scp -r novus_keepalive.py novus_join03.py novus_realcom.py deploy commander@pi1:novus_v1_tool/   # from the Mac (mkdir novus_v1_tool on the Pi first)
+scp -r novus_keepalive.py novus_bus.py novus_realcom.py deploy commander@pi1:novus_v1_tool/   # from the Mac (mkdir novus_v1_tool on the Pi first)
 sh ~/novus_v1_tool/deploy/install_keepalive.sh          # dry run
 journalctl -u novus-keepalive -f                        # after 10 s: "frames received, ... polls to 07"
 sh ~/novus_v1_tool/deploy/install_keepalive.sh --send   # then for real

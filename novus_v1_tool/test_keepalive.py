@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import unittest
 
-from novus_join03 import PAGE_ACK, build
+from novus_bus import PAGE_ACK, build
 from novus_keepalive import REPLY, KeepAlive
 
 POLL07 = build(0x07, 0x01)

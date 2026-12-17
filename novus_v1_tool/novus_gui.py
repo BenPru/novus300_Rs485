@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Browser GUI for the Novus 300 XOR bus tests (NiceGUI). Uses the bus logic of novus_join03.py.
+"""Browser GUI for the Novus 300 XOR bus tests (NiceGUI). Uses the bus logic of novus_bus.py.
 
 Start (from the project folder, with the local venv):
     cd novus_v1_tool
@@ -7,7 +7,7 @@ Start (from the project folder, with the local venv):
     .venv/bin/python novus_gui.py            # opens http://localhost:8085
 
 What it does:
-  - connects to the RS-485 converter (TCP, Transfer Protocol = None) and logs like novus_join03.py
+  - connects to the RS-485 converter (TCP, Transfer Protocol = None) and logs like novus_bus.py
     (<out>.log raw chunks, <out>.txt events, <out>.pages; a bare name goes to captures/);
   - shows clock, mode/run, fault code, polls per second per address and the 16 panel records,
     collected from every page on the bus (02 and 01 = record numbering, 03/07 page = record + 60,
@@ -22,7 +22,7 @@ type test) are hidden; show them with NOVUS_GUI_DEBUG=1 or --debug.
 
 Nothing is sent unless "Send" is switched on. Writes additionally need a confirmation.
 Safety: tick EWT-Klappe only while 07 is answering; untick it BEFORE disconnecting. After a test
-with Send on: mains reset, then a dry check that 04/05 are polled (see novus_join03.py).
+with Send on: mains reset, then a dry check that 04/05 are polled (see novus_bus.py).
 """
 
 from __future__ import annotations
@@ -45,7 +45,7 @@ def dbg(el):
     return el
 
 
-from novus_join03 import MODES, RECORD, Session, build, fault_text, mask_addresses, mode_fan_record, mode_record, out_path
+from novus_bus import MODES, RECORD, Session, build, fault_text, mask_addresses, mode_fan_record, mode_record, out_path
 
 # page -> record: record = (page + K[dest]) & 0xff
 RECORD_OFFSET = {0x01: 0x00, 0x02: 0x00, 0x03: 0xA0, 0x07: 0xA0, 0x06: 0x90, 0x05: 0x80, 0x04: 0x20}
