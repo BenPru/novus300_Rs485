@@ -299,6 +299,7 @@ def main_page() -> None:
         with ui.row().classes("items-end"):
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
             one_byte = ui.checkbox("one-byte writes: record 00 byte 9 + record 20 byte 1 (modes 1-6)", value=True)
+            only00 = ui.checkbox("test: record 00 byte only (no record 20)", value=False)
             also_fan = ui.checkbox("full records: also record 20 (switch fans at once; not for 0/8)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
             dbg(ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange"))
@@ -565,8 +566,10 @@ def main_page() -> None:
         switches at once). 17.12.2026: record 20 byte 1 alone switched the fans but not the master/panel."""
         val = bytes((mode,))
         steps = [(0x60, 0x08, "record 00 byte 9 (mode)"), (0x80, 0x20, "record 20 byte 1 (fan slave mode)")]
+        if only00.value:
+            steps = steps[:1]
         with ui.dialog() as dlg, ui.card():
-            ui.label(f"Set mode {mode} = {MODES[mode]} (two one-byte writes)").classes("font-bold")
+            ui.label(f"Set mode {mode} = {MODES[mode]} ({'record 00 byte only, test' if len(steps) == 1 else 'two one-byte writes'})").classes("font-bold")
             ui.label(f"current: {s.last_clock}, fault {fault_text(getattr(s, 'fault', 0))}").classes("font-mono")
             for i, (req_page, addr, what) in enumerate(steps, 1):
                 flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
@@ -580,7 +583,8 @@ def main_page() -> None:
             def go() -> None:
                 now = engine.now_ms()
                 s.request_write(0x07, 0x60, 0x01, 0x08, val, now)
-                s.request_write(0x07, 0x80, 0x01, 0x20, val, now, queue=True)
+                if len(steps) == 2:
+                    s.request_write(0x07, 0x80, 0x01, 0x20, val, now, queue=True)
                 dlg.close()
 
             with ui.row():
