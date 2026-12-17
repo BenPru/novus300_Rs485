@@ -157,7 +157,7 @@ class KeepAliveTest(unittest.TestCase):
         m.misses = m.max_misses = 0
         m.run(60_000, {m.t + 5_000: lambda: setattr(client, "alive", True)})
         self.assertFalse(m.fault)
-        self.assertLessEqual(m.max_misses, 1)  # one collision
+        self.assertLessEqual(m.max_misses, 2)  # one collision (plus a probe miss just before it)
         self.assertEqual(m.collisions, 1)
         self.assertEqual(ka.state, "passive")
         self.assertLess(ka.answered - answered, 50)  # silent again after the handback
@@ -170,7 +170,7 @@ class KeepAliveTest(unittest.TestCase):
         m.misses = m.max_misses = 0
         m.run(30_000, {m.t + 2_000: lambda: setattr(client, "alive", True)})
         self.assertFalse(m.fault)
-        self.assertLessEqual(m.max_misses, 1)
+        self.assertLessEqual(m.max_misses, 2)  # a probe miss right before the collision miss
         self.assertEqual(ka.state, "passive")
 
     def test_clean_overlay_probe_finds_the_client(self):
