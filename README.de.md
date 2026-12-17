@@ -84,10 +84,12 @@ Auch Frostschutzänderungen werden nicht zuverlässig am Panel angezeigt;
 die HA-Parameteranzeige allein ist keine Geräterücklesebestätigung.
 Deshalb sind nicht pauschal alle Schreibfunktionen als vollständig geprüft anzusehen.
 
-**XOR-Schreibfehler:** Panelfoto und Handbuchtabelle aus Ticket #10 passen zu
-LEDs 2/3/4/5/7: **Fan-Slave-Kommunikationsfehler**, nicht inkompatible BUS-Version.
-Die experimentelle b2 wurde nach dieser Fehlermeldung zurückgezogen; keine
-weiteren Schreibtests. Das Foto zeigt weder Fehlerregister noch sicheres Bus-Timing.
+**XOR-Schreibbeta zurückgezogen:** Release/Tag **2026.11.28b2** wurden nach
+gemeldetem Fan-Slave-Kommunikationsfehler im Anschluss an den Schreibtest entfernt.
+Foto/Handbuch passen zu LEDs 2/3/4/5/7: Fan-Slave-Kommunikationsfehler, nicht
+inkompatible BUS-Version. **Keine weiteren Schreibtests.** Rein lesenden Ersatz
+unten installieren; alte b2-Freigabe kann Schreiben nicht aktivieren. Noch offen
+ist optional die passive Aufnahme des natürlichen Boost-Endes bei normaler Panelnutzung.
 
 **Getrennte Betas:** [2026.11.30b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.30b1)
 ist die nur lesende LED/XOR-Beta mit experimenteller Zu-/Abluft-, Einlüfter-

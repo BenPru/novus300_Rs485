@@ -81,10 +81,12 @@ participant may later reassert it. Frost-setting changes are also not reliably
 reflected on the panel; HA's parameter display alone is not device readback.
 These limitations prevent a claim that all write functions are fully validated.
 
-**XOR write failure:** the issue #10 panel photo and manual table match LEDs
-2/3/4/5/7, **fan-slave communication error**, not incompatible BUS versions.
-Experimental b2 is withdrawn after this reported fault; no further write tests.
-The photo does not reveal a fault register or safe bus timing.
+**XOR write beta withdrawn:** release/tag **2026.11.28b2** were removed after
+a reported fan-slave communication fault following its write trial. The supplied
+photo/manual match LEDs 2/3/4/5/7: fan-slave communication error, not incompatible
+BUS versions. **No further write tests.** Install the strictly read-only replacement
+below; a saved b2 write opt-in cannot enable writing. The optional outstanding
+test is a passive capture around boost's natural expiry during normal panel use.
 
 **Separate betas:** [2026.11.30b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.30b1)
 is the read-only LED/XOR beta, adding experimental supply/extract, one-fan and
