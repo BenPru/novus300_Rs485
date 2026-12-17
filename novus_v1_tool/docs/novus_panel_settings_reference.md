@@ -292,6 +292,8 @@ Second frost stop in the same log, seen from the start (bus clock 01:09:08):
 
 End of the first stop (13.0–28.1 s): status `0a` → write request `84 06 19` (bit 0x02 cleared), p00 byte 9 `00` → fault `00` at 13.2 s, then a normal restart `09` → `0d` → `1d` and run 1 about 15 s later. The defroster (`05 01 00`) did not change during either stop.
 
+End of the second stop: 449.842 s `84 06 19` (write, p00 byte 9 `00`) → 450.03 s fault `00` (01:10:20) → status `09`, `0d` (452.8 s), `1d` (465.0 s) → run 1 at 465.06 s. **The stop lasted 72.7 s (01:09:08–01:10:20), fans off about 88 s in all** with the 15 s restart. Same sequence as the end of the first stop.
+
 - **Frost protection is decided by the fan slave**, not the master or the defroster. The slave stops the fans and reports it by writing its own p00 with byte 9 = `05`; the master copies byte 9 into the clock's fault byte and sets run 0.
 - Fan-slave status byte (poll reply byte 3) so far: `1d` running, `0a` frost stop, `19` frost over, `09` stopped/standby, `08` start-up, `0d` starting. Bit 0x10 = fans running, bit 0x02 = frost (or fault) active.
 - For Home Assistant: frost protection = fault byte `05` (or fan status bit 0x02), and it is not a communication fault.
