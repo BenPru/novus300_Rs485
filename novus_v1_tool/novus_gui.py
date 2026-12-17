@@ -45,7 +45,7 @@ def dbg(el):
     return el
 
 
-from novus_join03 import MODES, RECORD, Session, fault_text, mask_addresses, mode_fan_record, mode_record, out_path
+from novus_join03 import MODES, RECORD, Session, build, fault_text, mask_addresses, mode_fan_record, mode_record, out_path
 
 # page -> record: record = (page + K[dest]) & 0xff
 RECORD_OFFSET = {0x01: 0x00, 0x02: 0x00, 0x03: 0xA0, 0x07: 0xA0, 0x06: 0x90, 0x05: 0x80, 0x04: 0x20}
@@ -379,6 +379,12 @@ def main_page() -> None:
             ui.button("Load current", on_click=lambda: load_current())
             ui.button("Write once ...", on_click=lambda: confirm_write()).props("color=red")
             dbg(ui.button("Unsolicited (test) ...", on_click=lambda: confirm_unsolicited()).props("color=orange"))
+        with ui.row().classes("items-end"):
+            byte_sel = ui.select({i: f"byte {i}" for i in range(1, 17)}, value=1, label="Byte (of the record above)").classes("w-56")
+            byte_val = ui.input("New value (hex)", value="").classes("w-32 font-mono")
+            ui.button("Write one byte ...", on_click=lambda: confirm_byte()).props("color=red")
+        ui.label("Short write like the fan slave's (01 02 04 28 05 = record 20 byte 9 := 05): only this byte "
+                 "changes, no copy of the record needed. Untested from 07.").classes("text-xs")
         write_state = ui.label().classes("font-mono")
 
     def load_current() -> None:
@@ -583,6 +589,42 @@ def main_page() -> None:
                 ui.button("Cancel", on_click=dlg.close)
         dlg.open()
 
+    def confirm_byte() -> None:
+        s = write_checks()
+        if not s:
+            return
+        try:
+            val = bytes.fromhex(byte_val.value)
+        except ValueError:
+            val = b""
+        if len(val) != 1:
+            ui.notify("New value: one hex byte, e.g. 02", type="negative")
+            return
+        rec, n = rec_sel.value, byte_sel.value
+        addr = rec + n - 1
+        req_page = (rec + 0x60) & 0xFF  # 07's own numbering of the record
+        flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+        frame = build(0x01, 0x04, bytes((addr,)) + val)
+        with engine.lock:
+            cur = engine.records.get(rec)
+        old = f"{cur['data'][n - 1]:02x}" if cur else "unknown (record not seen)"
+        with dialogs, ui.dialog() as dlg, ui.card():
+            ui.label(f"Write one byte: record {rec:02x} ({NAMES[rec]}) byte {n}: {old} -> {val.hex()}").classes("font-bold")
+            ui.label(f"poll reply with request: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} "
+                     f"(page {req_page:02x} in 07's numbering)").classes("font-mono")
+            ui.label(f"expected grant: 07 02 03 {req_page:02x} 10").classes("font-mono")
+            ui.label(f"data frame: {frame.hex(' ')}  (address {addr:02x})").classes("font-mono")
+            if cur:
+                new = cur["data"][:n - 1] + val + cur["data"][n:]
+                ui.label(decode(rec, new)).classes("font-mono")
+            ui.label("First short write from 07: watch whether the master takes it (record update to the panel, "
+                     "or no effect).").classes("text-xs")
+            with ui.row():
+                ui.button("Write byte", on_click=lambda: (s.request_write(0x07, req_page, 0x01, addr, val, engine.now_ms()),
+                                                          dlg.close())).props("color=red")
+                ui.button("Cancel", on_click=dlg.close)
+        dlg.open()
+
     ui.label("Events").classes("font-bold")
     log = ui.log(max_lines=500).classes("w-full h-72 font-mono text-xs")
     shown = {"seq": 0}
@@ -602,7 +644,9 @@ def main_page() -> None:
                 tick_sw.value = False  # fired (or new session)
             if arm_sw.value and s.power_on_mode is None:
                 arm_sw.value = False
-            write_state.text = (f"write: {job['state']} (record {job['data_page']:02x})" if job else "write: none")
+            write_state.text = ((f"write: {job['state']} (record {job['data_page']:02x})" if len(job["data"]) == 16 else
+                                 f"write: {job['state']} (address {job['data_page']:02x}, {len(job['data'])} byte)")
+                                if job else "write: none")
         now = engine.now_ms()
         rows = []
         with engine.lock:

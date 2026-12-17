@@ -327,10 +327,11 @@ class Session:
     def request_write(self, writer: int, req_page: int, dest: int, data_page: int, data: bytes, now: float,
                       queue: bool = False) -> None:
         """Queue one write: at the next poll of `writer` set the 0x80 flag with req_page (writer's own
-        numbering); on the matching grant send `data` (16 bytes) to `dest` as page data_page
-        (destination's numbering). States: pending -> requested -> sent, or failed."""
-        if writer not in self.mine or len(data) != 16:
-            raise ValueError("writer must be one of our addresses and data 16 bytes")
+        numbering of the record); on the matching grant send `data` to `dest` at address data_page
+        (destination's numbering): 16 bytes = a full record, 1-15 bytes = a short write at that byte
+        address, as the fan slave does (01 02 04 28 05). States: pending -> requested -> sent, or failed."""
+        if writer not in self.mine or not 1 <= len(data) <= 16:
+            raise ValueError("writer must be one of our addresses and data 1-16 bytes")
         job = dict(state="pending", writer=writer, req_page=req_page, dest=dest,
                    data_page=data_page, data=bytes(data), t=now)
         if queue:
