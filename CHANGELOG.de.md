@@ -13,13 +13,14 @@ Versionierung als Datum: `JAHR.MONAT.TAG`. English: [CHANGELOG.md](CHANGELOG.md)
   - `select.novus300_ventilation_mode` (Zustand): Gerät `04` Seite `00` Byte 1; 1-3 Stufen, 4 Stoßlüftung, 5 Abwesend/Minimum, 6 Automatik, 8 Standby; die letzte manuelle Stufe ist das Attribut `last_manual_level`
   - `switch.novus300_power` (Zustand, Betriebszustand): Uhr-Bytes 8/9
 - **LED-Bedienteil** behält `sensor.novus300_xor_fan_stage` (1-7) und `sensor.novus300_xor_operating_mode` und erhält den Betriebsschalter (Betriebszustand). Am LED-Gerät ist das Laufkennzeichen 0, solange nur ein Lüfter läuft; es wird daher als `unknown` angezeigt, nie als `stopped`.
+- **Meldungen und Busfehler, beide Bedienteile:** `sensor.novus300_message` funktioniert jetzt auch bei XOR, aus Uhr-Byte 0: `05` Zulufttemperatur zu niedrig (Froststopp), `0x5a` + Adresse = ein erwartetes Gerät antwortet nicht (093 zweites Bedienteil, 094 Lüfterslave, 095 Defroster, 096 Heizregister, 097 EWT-Klappe). Ein Kommunikationsfehler erzeugt zusätzlich eine **Reparaturmeldung** mit Ursache und Behebung; sie verschwindet mit dem Fehler. Bestätigt in den Mitschnitten (097 bei angehakter EWT-Klappe und stummer `07`, 093/095 aus Join-Tests, 094 am LED-Gerät, `05` Froststopps). Die Diagnose enthält den Fehler, ob die EWT-Klappe angehakt ist (Bedienteil-Datensatz `a0` Byte 1 = `02`, nur aus Telegrammen des Bedienteils gelesen), die Sekunden seit der letzten Abfrage je Adresse und gesehene Abfrageantworten je Adresse (eine Antwort von `07` heißt, dass dort ein anderes Gerät antwortet).
 - **Ruhige Historie:** die sekündlichen Sensoren (empfangene XOR-Telegramme, Busuhr, letzte XOR-Seite) werden für beide Bedienteile nicht mehr angelegt und aus dem Entitätsregister entfernt; Telegrammzähler, Uhr und Uhrabweichung bleiben in der Diagnose.
 - **Rein lesend:** jeder Schreibversuch bricht ab, bevor etwas gesendet wird. Nicht auf dem Bus vorhanden: Temperaturen, Bypass-Zustand, Meldungen.
 - **REAL_COM:** `socket://`-Verbindungen erkennen das ZLAN/Waveshare-REAL_COM-Protokoll an den ersten Bytes und dekodieren es (`FA 01 01`-Kopf, `FA 00`-Escape, Anmeldepaket). Schreiben über eine REAL_COM-Verbindung wird abgelehnt, bis geklärt ist, wie der Konverter `FA` in gesendeten Daten behandelt. Die Diagnose enthält einen Abschnitt `transport`.
 
 ### Hinweise
 - **Jeder Testlauf spielt alle lokalen Mitschnitte ab** (`tests/test_recordings.py`): 49 TFT-Mitschnitte und die 15 LED-Mitschnitte aus Ticket #10. Die Bedienteil-Erkennung stimmt in jedem Mitschnitt mit Merkmal und wird nie widersprochen; die Telegrammzerlegung verliert höchstens 1 % der Bytes; Modi, Stufen und Zähler sind plausibel; die Filterzeit zählt herunter und passt zum Tage-Byte; beschriftete Mitschnitte zeigen ihre beschrifteten Stufen, Modi und Filterwerte. Die Mitschnitte liegen nicht in Git; die Tests lesen `NOVUS_CAPTURES` oder `novus_v1_tool/captures` und werden ohne sie übersprungen.
-- 130 Offline-Tests bestehen (HA 2026.12.2, Python 3.14).
+- 139 Offline-Tests bestehen (HA 2026.12.2, Python 3.14).
 
 ## 2026.11.30b1 (rein lesender XOR-Ersatz)
 

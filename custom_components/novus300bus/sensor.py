@@ -239,7 +239,7 @@ XOR_SENSORS = (
 XOR_COMMON_SENSORS = (
     *(
         d for d in SENSORS
-        if d.key in ("operating_time", "fan_operating_time", "filter_time_remaining")
+        if d.key in ("message", "operating_time", "fan_operating_time", "filter_time_remaining")
     ),
     NovusSensorDescription(
         "xor_bypass_upper_temperature", "Bypass upper threshold",

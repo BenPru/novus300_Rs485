@@ -13,13 +13,14 @@ Date-based versioning: `YEAR.MONTH.DAY`. Deutsch: [CHANGELOG.de.md](CHANGELOG.de
   - `select.novus300_ventilation_mode` (state): unit `04` page `00` byte 1; 1-3 levels, 4 boost, 5 away/minimum, 6 automatic, 8 standby; the last manual level is the attribute `last_manual_level`
   - `switch.novus300_power` (state, run state): clock bytes 8/9
 - **LED panel** keeps `sensor.novus300_xor_fan_stage` (1-7) and `sensor.novus300_xor_operating_mode`, and gains the power switch (run state). On the LED unit the run flag is 0 while only one fan runs, so it is shown as `unknown`, never `stopped`.
+- **Messages and bus faults, both panels:** `sensor.novus300_message` now also works on XOR, from clock byte 0: `05` supply air too cold (frost stop), `0x5a` + address = an expected device does not answer (093 second panel, 094 fan slave, 095 defroster, 096 Heizregister, 097 EWT-Klappe). A communication fault also raises a **repair issue** with the cause and how to clear it; it disappears with the fault. Confirmed in the recordings (097 with EWT ticked and `07` silent, 093/095 from join tests, 094 on the LED unit, `05` frost stops). Diagnostics gain the fault, whether EWT-Klappe is ticked (panel record `a0` byte 1 = `02`, read only from frames the panel sent), seconds since each address was last polled, and poll replies seen per address (a reply from `07` means another device answers there).
 - **Quiet history:** the per-second sensors (XOR frames received, bus clock, last XOR page) are no longer created for either panel and are removed from the entity registry; frame counts, clock and clock drift stay in the diagnostics.
 - **Strictly read-only:** every write raises before anything is sent. Not available on the bus: temperatures, bypass state, messages.
 - **REAL_COM:** `socket://` connections detect the ZLAN/Waveshare REAL_COM protocol from the first bytes and decode it (`FA 01 01` header, `FA 00` escape, registration packet). Writes are refused on a REAL_COM connection until the converter's handling of `FA` in sent data is verified. Diagnostics gain a `transport` section.
 
 ### Notes
 - **Every test run replays all local recordings** (`tests/test_recordings.py`): 49 TFT captures and the 15 issue #10 LED recordings. Panel detection is right in every recording with a sign and is never contradicted; framing loses at most 1 % of bytes; modes, stages and counters are plausible; the filter time counts down and agrees with the days byte; the labelled recordings show their labelled stages, modes and filter values. Recordings are not in Git; the tests read `NOVUS_CAPTURES` or `novus_v1_tool/captures` and are skipped without them.
-- 130 offline tests pass (HA 2026.12.2, Python 3.14).
+- 139 offline tests pass (HA 2026.12.2, Python 3.14).
 
 ## 2026.11.30b1 (XOR read-only replacement)
 

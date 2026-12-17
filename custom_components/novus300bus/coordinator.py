@@ -15,6 +15,7 @@ import serial
 from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
@@ -55,7 +56,7 @@ from .const import (
     FAN_IMBALANCE_KEYS,
 )
 from .capture import PassiveRecording
-from .xor_protocol import PANEL_TFT, PANELS, TFT_MODES, NovusXorParser
+from .xor_protocol import PANEL_TFT, PANELS, TFT_MODES, NovusXorParser, fault_device
 from .protocol import (
     MODE_REQUEST_VALUES,
     NovusFrameParser,
@@ -132,6 +133,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
     ) -> None:
         super().__init__(hass, LOGGER, name=DOMAIN)
         self._config = config
+        self._entry_id = entry_id
         if self.hardware_profile not in HARDWARE_PROFILES:
             raise HomeAssistantError(f"Unknown Novus hardware profile: {self.hardware_profile}")
         self._parser = NovusXorParser(
@@ -570,8 +572,10 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                     age = dt_util.now() - datetime.fromisoformat(event["time"])
                     return event if event["state"] == "stopped" and age < timedelta(seconds=45) else None
             return None
+        # XOR LED unit: the run flag is 0 while one fan runs, so "unknown" is no transition.
+        steady = (None, "running", "unknown") if self.read_only else (None, "running")
         for event in events:
-            if event["kind"] == "run_state" and run_state not in (None, "running"):
+            if event["kind"] == "run_state" and run_state not in steady:
                 return event
             if (
                 event["kind"] == "air_path"
@@ -610,6 +614,27 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             )
         if history != self.status_events():
             self._values["status_events"] = json.dumps(history[:10])
+
+    @property
+    def fault_issue_id(self) -> str:
+        """Return the repair issue id for an XOR communication fault of this entry."""
+        return f"xor_comm_fault_{self._entry_id}"
+
+    def _update_fault_issue(self, code: int) -> None:
+        """Raise a repair issue while an expected device does not answer (093..097)."""
+        device = fault_device(code)
+        if device is None:
+            ir.async_delete_issue(self.hass, DOMAIN, self.fault_issue_id)
+            return
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self.fault_issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.ERROR,
+            translation_key="xor_comm_fault",
+            translation_placeholders={"code": f"{code:03d}", "device": device[1]},
+        )
 
     def _record_message(self, message: str) -> None:
         """Remember when a message appeared or was cleared."""
@@ -810,6 +835,8 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             self._last_clock_at = dt_util.utcnow().timestamp()
         if "message" in readings and readings["message"] != self._values.get("message"):
             self._record_message(str(readings["message"]))
+        if isinstance(readings.get("xor_fault_code"), int):
+            self._update_fault_issue(int(readings["xor_fault_code"]))
         self._record_status_events(readings)
         panel = readings.get("xor_panel")
         if panel is not None and panel != self.xor_panel and self.on_xor_panel_detected:

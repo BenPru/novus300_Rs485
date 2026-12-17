@@ -7,6 +7,7 @@ where the fan slave's page 00 keeps the mode, so the panel is detected from the 
 """
 
 from collections import Counter, OrderedDict
+from collections.abc import Callable
 from datetime import datetime
 from functools import reduce
 from operator import xor
@@ -66,6 +67,37 @@ FILTER_COUNTER_STEP = 180  # seconds
 FILTER_INTERVAL_BYTE = 12  # page 10
 
 # Fan-slave poll reply `04 06 xx`, status byte seen on each unit (all recordings to 17.12.2026).
+# Clock byte 0 (both units, 16./17.12.2026): 0 = no message, 05 = supply air too cold (frost
+# stop), 0x5a + address = an expected device does not answer (shown as 093..097); the
+# master then stalls and no longer polls the fan modules.
+FAULT_DEVICE_BASE = 0x5A
+FAULT_DEVICES = {
+    0x03: ("control_unit_error", "03 (second panel)"),
+    0x04: ("fan_slave_comm_error", "04 (fan slave)"),
+    0x05: ("defroster_comm_error", "05 (defroster)"),
+    0x06: ("heater_comm_error", "06 (Heizregister)"),
+    0x07: ("ghe_flap_comm_error", "07 (EWT-Klappe)"),
+}
+FAULT_MESSAGES = {0x00: "none", 0x05: "supply_air_too_low"}
+
+# Panel record a0 byte 1 (panel -> master after a grant to 02, master -> panel): accessories
+# ticked in the panel menu; 02 = EWT-Klappe (the write access via 07), 00 = none.
+ACCESSORY_RECORD = 0xA0
+ACCESSORY_EWT = 0x02
+EWT_ADDRESS = 0x07
+
+
+def fault_device(code: int) -> tuple[str, str] | None:
+    """Return (message key, device) for a communication fault code, else None."""
+    return FAULT_DEVICES.get(code - FAULT_DEVICE_BASE) if code > FAULT_DEVICE_BASE else None
+
+
+def fault_message(code: int) -> str:
+    """Return the message key for clock byte 0 (unknown codes: code_<decimal>)."""
+    device = fault_device(code)
+    return device[0] if device else FAULT_MESSAGES.get(code, f"code_{code}")
+
+
 FAN_STATUS_LED = {0x15}
 FAN_STATUS_TFT = {0x1D, 0x19, 0x0D, 0x09, 0x0A, 0x08}
 
@@ -107,7 +139,9 @@ def panel_evidence(frame: bytes) -> tuple[str, str] | None:
 class NovusXorParser:
     """Validate XOR frames and decode the known pages for the detected panel."""
 
-    def __init__(self, panel: str | None = None) -> None:
+    def __init__(
+        self, panel: str | None = None, on_frame: Callable[[bytes], None] | None = None
+    ) -> None:
         if panel is not None and panel not in PANELS:
             raise ValueError(f"Unknown XOR panel: {panel}")
         self._panel = panel
@@ -125,6 +159,13 @@ class NovusXorParser:
         self._discarded = 0
         self._checksum_errors = 0
         self._last_update = float("-inf")
+        # Called with every valid frame in the reader thread (the 07 responder hooks in here).
+        self.on_frame = on_frame
+        self._fault: int | None = None
+        self._ewt_enabled: bool | None = None
+        self._granted: int | None = None  # address of the last grant: sender of the next data
+        self._last_poll: dict[int, float] = {}
+        self._poll_replies: Counter[int] = Counter()
 
     @property
     def panel(self) -> str | None:
@@ -152,7 +193,10 @@ class NovusXorParser:
                         del self._buffer[:size]
                         self._frames += 1
                         self._counts[f"{frame[0]:02x}:{frame[2]:02x}"] += 1
-                        values = self._detect(frame)
+                        if self.on_frame is not None:
+                            self.on_frame(frame)
+                        values = self._track_bus(frame)
+                        values.update(self._detect(frame))
                         values.update(self._decode(frame))
                         now = monotonic()
                         if values or now - self._last_update >= 1:
@@ -163,6 +207,43 @@ class NovusXorParser:
                 del self._buffer[0]
                 self._discarded += 1
         return readings
+
+    def _track_bus(self, frame: bytes) -> dict[str, NovusValue]:
+        """Polls, replies, grants and the panel's accessory record (EWT-Klappe ticked)."""
+        address, _, kind = frame[:3]
+        payload = frame[3:-1]
+        values: dict[str, NovusValue] = {}
+        if kind == 0x01:
+            self._last_poll[address] = monotonic()
+        elif kind == 0x02 and address == 0x01:
+            # The converter does not echo our own transmissions: a reply from 07 seen here
+            # comes from another device (an EWT damper, a second HA, ...).
+            # Reply byte 0: the replying address, with 0x80 | page bits for a write request.
+            self._poll_replies[payload[0] & 0x07] += 1
+            if payload[0] & 0x07 == EWT_ADDRESS and self._poll_replies[EWT_ADDRESS] == 1:
+                values["xor_foreign_07"] = True
+        elif kind == 0x03:
+            self._granted = address
+        elif kind == 0x04 and len(payload) == 17 and payload[0] == ACCESSORY_RECORD and (
+            address == 0x02 or (address == 0x01 and self._granted == 0x02)
+        ):
+            enabled = bool(payload[1] & ACCESSORY_EWT)
+            if enabled != self._ewt_enabled:
+                self._ewt_enabled = enabled
+                values["xor_ewt_enabled"] = enabled
+            values["xor_accessories_raw"] = payload[1]
+        return values
+
+    def last_poll_age(self, address: int) -> float | None:
+        """Seconds since the master last polled an address, None if never seen."""
+        last = self._last_poll.get(address)
+        return None if last is None else monotonic() - last
+
+    def _decode_fault(self, code: int) -> dict[str, NovusValue]:
+        if code == self._fault:
+            return {}
+        self._fault = code
+        return {"message": fault_message(code), "message_code": code, "xor_fault_code": code}
 
     def _detect(self, frame: bytes) -> dict[str, NovusValue]:
         """Count panel evidence; decide (or correct a saved panel) and re-decode."""
@@ -218,9 +299,11 @@ class NovusXorParser:
             except ValueError:
                 return {}
             self._last_clock_payload = payload
+            values = self._decode_fault(payload[0])
             if clock != self._clock:
                 self._clock = clock
-                return {"xor_clock": clock, "clock": clock, **self._decode_run_state(payload)}
+                values.update({"xor_clock": clock, "clock": clock, **self._decode_run_state(payload)})
+            return values
         return {}
 
     def _decode_run_state(self, payload: bytes) -> dict[str, NovusValue]:
@@ -309,6 +392,17 @@ class NovusXorParser:
                 "panel": self._panel,
                 "panel_reason": self._panel_reason,
                 "panel_evidence": dict(self._evidence),
+                "fault_code": self._fault,
+                "fault": None if self._fault is None else (
+                    f"{self._fault} ({fault_device(self._fault)[1]} does not answer)"
+                    if fault_device(self._fault) else fault_message(self._fault)
+                ),
+                "ewt_enabled": self._ewt_enabled,
+                "seconds_since_poll": {
+                    f"{address:02x}": round(monotonic() - at, 1)
+                    for address, at in sorted(self._last_poll.items())
+                },
+                "poll_replies_seen": {f"{a:02x}": n for a, n in sorted(self._poll_replies.items())},
                 "valid_frames": self._frames,
                 "discarded_bytes": self._discarded,
                 "checksum_errors": self._checksum_errors,

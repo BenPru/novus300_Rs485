@@ -20,6 +20,7 @@ import unittest
 
 from custom_components.novus300bus.realcom import TransportDecoder
 from custom_components.novus300bus.xor_protocol import (
+    fault_device,
     FAN_STAGES,
     OPERATING_MODES,
     PANEL_LED,
@@ -89,6 +90,8 @@ class Replay:
         self.seen: dict[str, set] = {}
         self.last: dict = {}
         self.filter: list[tuple[int, int, int]] = []  # (seconds left, days byte, run time)
+        self.faults: list[int] = []  # clock byte 0, each change
+        self.ewt: list[bool] = []  # EWT-Klappe ticked, each change
         decided = False
         for chunk in chunks(path):
             self.bytes += len(chunk)
@@ -97,6 +100,10 @@ class Replay:
                 if decided:
                     for key, value in reading.items():
                         self.seen.setdefault(key, set()).add(value)
+                if "xor_fault_code" in reading:
+                    self.faults.append(reading["xor_fault_code"])
+                if "xor_ewt_enabled" in reading:
+                    self.ewt.append(reading["xor_ewt_enabled"])
                 if "filter_time_remaining" in reading:
                     item = (
                         reading["filter_time_remaining"],
@@ -181,6 +188,35 @@ class RecordingReplayTest(unittest.TestCase):
                 for (before, _, run_before), (after, _, run_after) in zip(result.filter, result.filter[1:]):
                     if run_after >= run_before:
                         self.assertLessEqual(after, before)
+
+    def test_fault_codes_are_known_and_never_a_foreign_07(self):
+        for path in recordings():
+            with self.subTest(recording=path.name):
+                result = replay(path)
+                for code in result.faults:
+                    self.assertTrue(code in (0x00, 0x05) or fault_device(code), code)
+                # Our own tools answered 07 in many sessions; the converter never echoed it.
+                self.assertNotIn("07", result.diagnostics["poll_replies_seen"])
+                self.assertNotIn("xor_foreign_07", result.last)
+
+    def test_labelled_faults_and_ewt_tick(self):
+        expected = {
+            "ack07.log": ([0, 97, 0], [True, False]),  # 07 silent -> 97, unticked -> cleared
+            "join06_07.log": ([0, 93], None),  # joined as 03, then stopped answering
+            "join03.log": ([95, 0], None),
+            "baseline.json": ([94], None),  # LED unit: fan slave missing, hence no fan data
+            "gui_20261216-233038.log": ([0, 97, 0], None),
+        }
+        for name, (faults, ewt) in expected.items():
+            if path := find(name):
+                with self.subTest(recording=name):
+                    result = replay(path)
+                    self.assertEqual(result.faults, faults)
+                    if ewt is not None:
+                        self.assertEqual(result.ewt, ewt)
+        if path := find("gui_20261217-011500.log"):  # frost stops, user-confirmed
+            self.assertEqual(set(replay(path).faults), {0, 5})
+            self.assertIn("supply_air_too_low", replay(path).seen["message"])
 
     def test_labelled_filter_values(self):
         # LED: filter reset on 21.11.2026 about 16:50; 05.12. 14:00 = 76.2 days left (byte 77).
