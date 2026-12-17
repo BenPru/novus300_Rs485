@@ -298,7 +298,7 @@ def main_page() -> None:
         ui.label("Mode (as 07, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
-            one_byte = ui.checkbox("one byte: record 20 byte 1 := mode, like the fan slave (1-6)", value=True)
+            one_byte = ui.checkbox("one-byte writes: record 00 byte 9 + record 20 byte 1 (modes 1-6)", value=True)
             also_fan = ui.checkbox("full records: also record 20 (switch fans at once; not for 0/8)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
             dbg(ui.button("Unsolicited in standby gap (test) ...", on_click=lambda: confirm_mode_gap()).props("color=orange"))
@@ -560,27 +560,27 @@ def main_page() -> None:
         dlg.open()
 
     def confirm_mode_byte(s, mode: int) -> None:
-        """Mode 1-6 as the fan slave sets it at boost expiry: one byte, record 20 byte 1. The master
-        forwards record 20 to the panel and the fan slave; the panel then writes record 00 itself."""
-        req_page = 0x80  # record 20 in 07's numbering
-        flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+        """Mode 1-6 as two one-byte writes, in the order of the full-record path: record 00 byte 9 := mode
+        (the master's mode; time and run state bytes untouched), then record 20 byte 1 := mode (fan slave
+        switches at once). 17.12.2026: record 20 byte 1 alone switched the fans but not the master/panel."""
         val = bytes((mode,))
-        with engine.lock:
-            rec20 = engine.records.get(0x20)
+        steps = [(0x60, 0x08, "record 00 byte 9 (mode)"), (0x80, 0x20, "record 20 byte 1 (fan slave mode)")]
         with ui.dialog() as dlg, ui.card():
-            ui.label(f"Set mode {mode} = {MODES[mode]} (one byte)").classes("font-bold")
+            ui.label(f"Set mode {mode} = {MODES[mode]} (two one-byte writes)").classes("font-bold")
             ui.label(f"current: {s.last_clock}, fault {fault_text(getattr(s, 'fault', 0))}").classes("font-mono")
-            if rec20:
-                ui.label(f"record 20 byte 1: {rec20['data'][0]:02x} -> {mode:02x}").classes("font-mono")
-            ui.label(f"poll reply with request: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} (page 80)").classes("font-mono")
-            ui.label("expected grant: 07 02 03 80 10").classes("font-mono")
-            ui.label(f"data frame: {build(0x01, 0x04, bytes((0x20,)) + val).hex(' ')}").classes("font-mono")
-            ui.label("Same frame as the fan slave's boost expiry (01 02 04 20 01). Expected: master sends record 20 "
-                     "to the panel and the fan slave, then the panel writes record 00 (mode, time, run state) itself "
-                     "and the clock shows the new mode. Only from a running unit (run 1).").classes("text-xs")
+            for i, (req_page, addr, what) in enumerate(steps, 1):
+                flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+                ui.label(f"{i}. {what}").classes("font-bold")
+                ui.label(f"poll reply: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} (page {req_page:02x}), "
+                         f"expected grant: 07 02 03 {req_page:02x} 10").classes("font-mono")
+                ui.label(f"data frame: {build(0x01, 0x04, bytes((addr,)) + val).hex(' ')}").classes("font-mono")
+            ui.label("Expected: clock shows the new mode, panel shows it, fans switch. Only from a running unit "
+                     "(run 1); byte 10 of record 00 (run state) is not written.").classes("text-xs")
 
             def go() -> None:
-                s.request_write(0x07, req_page, 0x01, 0x20, val, engine.now_ms())
+                now = engine.now_ms()
+                s.request_write(0x07, 0x60, 0x01, 0x08, val, now)
+                s.request_write(0x07, 0x80, 0x01, 0x20, val, now, queue=True)
                 dlg.close()
 
             with ui.row():

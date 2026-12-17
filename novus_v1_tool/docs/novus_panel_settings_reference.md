@@ -637,6 +637,7 @@ The fan slave uses one-byte writes to the master after its grant:
   | 308.86 s | `01 02 04 40 d2 6b` | restored to `d2` (21.0 °C); panel 48 ms, fan slave 2.6 s later |
 
   Bytes 2–16 of record 40 stayed as they were; no fault, no missed poll. The master treats a short write from `07` like one from the fan slave, so a setting can be changed without a copy of the record. The panel always writes full records.
+- **Mode via record 20 byte 1 alone is not enough** (`gui_20261217-123154`, 17.12.2026): `01 02 04 20 02 db` (stage 2) after grant `07 02 03 80 10`. The master forwarded record 20 to the panel (+48 ms) and the fan slave (+0.6 s, byte 1 `01` → `02`), but the clock stayed **mode 1, run 1** and the panel kept showing stage 1; the panel did not write record 00 (unlike after the fan slave's boost expiry). Next: record 00 byte 9 := mode (`01 02 04 08 0m`, request `b7`) first, then record 20 byte 1, like the full-record path.
 - The LED-unit sequence below (#10) was decoded with the old parser; it may contain short frames to `01` as well.
 
 ### Write handshake: the fan slave can write too (boost expiry)
