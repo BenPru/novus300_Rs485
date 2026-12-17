@@ -120,6 +120,18 @@ class Engine:
         if kind != 0x04 or dest not in RECORD_OFFSET:
             return
         page, data = frame[3], frame[4:-1]
+        if len(data) != 16:  # short write (byte address + 1-15 bytes): patch the record we have
+            rec, off = (page + RECORD_OFFSET[dest]) & 0xF0, page & 0x0F
+            with self.lock:
+                old = self.records.get(rec)
+                if old and off + len(data) <= 16:
+                    new = old["data"][:off] + bytes(data) + old["data"][off + len(data):]
+                    changed = dict(old["changed"])
+                    for i in range(off, off + len(data)):
+                        if old["data"][i] != new[i]:
+                            changed[i] = now
+                    self.records[rec] = dict(data=new, t=now, src=f"{dest:02x}:{page:02x} short", changed=changed)
+            return
         if dest == 0x04 and page > 0x50:
             return
         rec = (page + RECORD_OFFSET[dest]) & 0xFF

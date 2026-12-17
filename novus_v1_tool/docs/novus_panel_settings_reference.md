@@ -286,7 +286,7 @@ Second frost stop in the same log, seen from the start (bus clock 01:09:08):
 |---|---|
 | until 377 s | fan slave replies `04 06 1d` (running), fault `00`, run 1 |
 | 377.147 s | fan slave **requests a write**: `84 06 0a` (status `1d` → `0a`: bit 0x10 "fans running" cleared, bit 0x02 set) |
-| 377.17–377.22 s | grant `04:03 00 10`, fan slave writes its p00 to the panel's record 20 with **byte 9 = `05`** |
+| 377.17–377.25 s | grant `04:03 00 10`, fan slave sends the **short write `01 02 04 28 05`** (record 20 byte 9 := `05`) to the master; the master then sends record 20 to the panel |
 | 377.331 s | clock: **fault `05`, run 0** |
 | 380.19 s | master forwards the record to `04` p00 (byte 9 `05`) |
 
@@ -294,7 +294,15 @@ End of the first stop (13.0–28.1 s): status `0a` → write request `84 06 19` 
 
 End of the second stop: 449.842 s `84 06 19` (write, p00 byte 9 `00`) → 450.03 s fault `00` (01:10:20) → status `09`, `0d` (452.8 s), `1d` (465.0 s) → run 1 at 465.06 s. **The stop lasted 72.7 s (01:09:08–01:10:20), fans off about 88 s in all** with the 15 s restart. Same sequence as the end of the first stop.
 
-- **Frost protection is decided by the fan slave**, not the master or the defroster. The slave stops the fans and reports it by writing its own p00 with byte 9 = `05`; the master copies byte 9 into the clock's fault byte and sets run 0.
+**Overnight recording `gui_20261217-011500` (01:15–09:22, 8.1 h, outside around 0 °C, EWT-Klappe unticked, nothing sent):**
+
+- 2.0 million frames, no unknown frame type, no clock gap over 2 s, no bus silence, after the parser fix no discarded bytes. Defroster `05 01 00` the whole night. The only panel write: record 00 at 01:17:39, mode 1 (unchanged).
+- Clock states only: fault `00` running (run 1), fault `05` stopped (run 0), fault `00` starting (run 0).
+- **114 frost stops**, 01:20 to 08:51, every 72–499 s (median 218 s, i.e. about every 3.6 min), 6 per hour at 01:00 rising to 18 per hour at 05:00–06:00. Each stop lasted 73–88 s (median 77 s); two lasted only 11 s (04:10) and 13 s (06:44). Fans stopped (fault `05`) 145 min in all, plus about 15 s restart each (28 min): the fans were off about **36 % of the night**.
+- Two ways a stop ends: `84 06 19` (102×) and `84 06 09` (12×; then `0d` 3 s later and `1d` after another 12 s). The two 11–13 s stops ended with `19` and went straight back to `1d`. What decides `19` or `09` is unknown.
+- p00 byte 10/11 of the fan slave is a counter (+1 about every 3 min, rolled over `ff` → `00` into byte 11 at 04:54).
+
+- **Frost protection is decided by the fan slave**, not the master or the defroster. The slave stops the fans and reports it with a one-byte write to the master (`01 02 04 28 05`, record 20 byte 9 := `05`; `… 28 00` at the end); the master copies byte 9 into the clock's fault byte and sets run 0.
 - Fan-slave status byte (poll reply byte 3) so far: `1d` running, `0a` frost stop, `19` frost over, `09` stopped/standby, `08` start-up, `0d` starting. Bit 0x10 = fans running, bit 0x02 = frost (or fault) active.
 - For Home Assistant: frost protection = fault byte `05` (or fan status bit 0x02), and it is not a communication fault.
 
@@ -593,6 +601,23 @@ The bytes 10–11 counter (uint16 LE):
 - Hypothesis: filter runtime since the last filter reset, in 3-minute units. Check whether the owner reset the filter around 21.11.
 - On this unit, 43200 would be a fixed value, for example 90 days in 3-minute units or 30 days in minutes.
 
+### Short writes: data frames carry a byte address (`gui_20261217-011500`, 17.12.2026)
+
+A data frame is `[dest] [len] 04 [address] [1–16 bytes] [xor]`. The address byte is a byte address in 16-byte records (record = address & f0, byte = address & 0f, +1 in the 1-based byte numbers used here), and len = 1 + number of bytes. Full pages are the special case address = record, 16 bytes (len `11`).
+
+The fan slave uses one-byte writes to the master after its grant:
+
+| Frame | Meaning | Seen |
+|---|---|---|
+| `01 02 04 28 05 d4` | record 20 byte 9 := `05` (fault "Zuluft.temp zu niedrig") | 114× overnight 17.12. |
+| `01 02 04 28 00 d1` | record 20 byte 9 := `00` (fault cleared) | 114× |
+| `01 02 04 20 01 d8` | record 20 byte 1 := `01` (boost over, back to stage 1) | `join03_send_20261216-120141`, 2900.82 s |
+
+- Until 17.12.2026 `novus_join03`, the GUI and the integration only accepted len `11` for type 04, so these frames were dropped as "discarded bytes" (1368 bytes overnight, 0 after the fix).
+- The grant (`04:03 00 10`) still says 16 bytes: it is the maximum, not the length.
+- Not yet tried from `07`: a one-byte write (e.g. record a0 byte 1, or the mode byte in record 00) would avoid rewriting the whole record. The panel always writes full records.
+- The LED-unit sequence below (#10) was decoded with the old parser; it may contain short frames to `01` as well.
+
 ### Write handshake: the fan slave can write too (boost expiry)
 
 On the LED unit, the **fan slave `04` ends boost itself**. The same sequence ran twice, one cycle apart:
@@ -708,7 +733,8 @@ Boost started at the panel at 12:13:53 (bus clock) and ran out by itself at 12:5
 | 201.4 s | `04:04` p00 bytes 1 and 8: 01 → 04 | master forwards the mode to the fan slave |
 | 2900.80 s | `01:02 84 06 1d` | fan slave asks to write (0x80 + its normal status `1d`) |
 | 2900.82 s | `04:03 00 10` | grant: page 00 in the fan slave's own numbering |
-| 2900.86 s | `02:04` page **20**: `01 01 00 04 7f 00 00 01 00 c0 a8 00 01 01 00 00` | fan slave writes its p00 (bytes 1 and 8 back to `01`) **to the panel**, as the panel's record 20 |
+| 2900.821 s | `01 02 04 20 01 d8` | fan slave: **short write to the master**, record 20 byte 1 := `01` (found 17.12.2026; the parser dropped it before) |
+| 2900.85 s | `02:04` page **20**: `01 01 00 04 7f 00 00 01 00 c0 a8 00 01 01 00 00` | the master sends the updated record 20 to the panel |
 | 2902.59 s | `01:02 82 10` → `02:03 00 10` → `01:04` p00 `… 01 01 …` | 1.7 s later the panel sends the mode command to the master |
 | 2902.67 s | `04:04` p00 bytes 1 and 8: 04 → 01 | master forwards it to the fan slave |
 
@@ -716,8 +742,8 @@ What this shows:
 - **The fan slave runs the boost timer** (45 min on this unit). Nothing on the bus counts down.
 - **The mode travels in a loop:** fan slave → panel (record 20) → panel → master (record 00) → fan slave. The master took the change from the panel, not from `04` directly.
 - Unlike the LED unit (two writes: boost byte, then stage byte), this unit's fan slave sent **one** write with bytes 1 and 8 changed together.
-- **Page numbering settled:** the grant page is in the **writer's** numbering (`00` = fan slave p00), the data frame's page byte is in the **destination's** numbering (`20` = the panel's copy). For the panel writing to the master both are the same (record 00 → page 00; record 40 → page 40).
-- **A second write path:** a changed record 20 (or 00) written to the **panel** makes the panel send the mode command itself. Whether the panel accepts this from a writer other than `04` is unknown.
+- **Corrected 17.12.2026:** the fan slave did not write to the panel. It sent the one-byte write `01 02 04 20 01` to the master, and the master passed record 20 on to the panel. So every write seen goes to the master `01`. The data frame's address byte is in the master's numbering (record 20 = fan-slave p00); the grant page is in the writer's numbering (`00`).
+- The panel then re-sends the mode (record 00) itself, 1.7 s later.
 
 ### Poll slots: joined devices are not polled (16.12.2026)
 

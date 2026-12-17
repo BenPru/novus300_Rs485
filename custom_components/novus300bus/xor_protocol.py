@@ -10,7 +10,7 @@ from time import monotonic
 from .protocol import NovusValue, VENTILATION_MODES
 
 # Only type/length combinations actually present in the supplied recordings.
-FRAME_LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: (17,), 0x0F: (0,)}
+FRAME_LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: tuple(range(2, 18)), 0x0F: (0,)}  # 04: address + 1-16 bytes
 FAN_STAGE_OFFSET = 12
 FAN_STAGES = range(1, 8)
 CAPTURE_CONFIRMED_STAGES = (1, 2, 3, 7)
@@ -99,6 +99,8 @@ class NovusXorParser:
     def _decode(self, frame: bytes) -> dict[str, NovusValue]:
         address, _, kind = frame[:3]
         payload = frame[3:-1]
+        if kind == 0x04 and len(payload) != 17:
+            return {}  # short write (byte address + 1-15 bytes), e.g. the fan slave's frost code
         if kind == 0x04:
             key = f"{address:02x}:{payload[0]:02x}"
             value = payload[1:].hex()

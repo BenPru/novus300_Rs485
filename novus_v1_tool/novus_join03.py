@@ -95,7 +95,9 @@ from novus_realcom import looks_like_realcom
 RECORD = struct.Struct("<dH")
 SCAN_ADDRS = (0x03, 0x06, 0x07, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)  # polled in the power-on scan
 NO_SEND_ADDRS = (0x12, 0x13, 0x14, 0x15, 0x16, 0x17)  # second group (bit 0x10): never answer these
-LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: (17,), 0x0F: (0,)}
+# Data frames (04) carry a byte address and 1-16 bytes: a full page is address + 16 bytes (len 17); the fan
+# slave writes single bytes, e.g. 01 02 04 28 05 = byte 9 of record 20 := 05 (frost fault, 17.12.2026).
+LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: tuple(range(2, 18)), 0x0F: (0,)}
 BYTE_MS = 11 / 9600 * 1000  # one byte on the wire (start + 8 data + parity + stop)
 
 # Panel records (numbering of the power-on dump to 02) whose content is known from elsewhere.
@@ -477,6 +479,14 @@ class Session:
 
     def data_frame(self, dest: int, payload: bytes, now: float) -> None:
         page, data = payload[0], payload[1:]
+        if len(data) != 16:  # short write: byte address + 1-15 bytes
+            who = self.granted
+            self.granted = None
+            src = "" if who is None else (" from panel" if who == 0x02 else f" from device {who:02x}")
+            self.event(f"SHORT DATA{src} to {dest:02x}: address {page:02x} (record {page & 0xF0:02x} byte "
+                       f"{(page & 0x0F) + 1}) := {data.hex(' ')}")
+            self.log_page(now, dest, page, data, "  # short write")
+            return
         after_grant = self.granted
         self.granted = None
         old = self.tracker.pages.get(dest, {}).get(page)
@@ -523,7 +533,8 @@ class Session:
         if kind == 0x04:
             page, data = frame[3], frame[4:-1]
             self.pages_by[0x03] += 1
-            self.tracker.store(0x03, page, data)
+            if len(data) == 16:
+                self.tracker.store(0x03, page, data)
             self.log_page(now, 0x03, page, data)
             return PAGE_ACK, f"page {page:02x} to 03 -> ack 01 00 0f f0  [{frame[3:-1].hex(' ')}]  (page #{self.pages_by[0x03]})"
         self.event(f"03 TEST: UNEXPECTED frame to 03, not answered: {frame.hex(' ')}")
@@ -624,7 +635,8 @@ class Session:
             reply = PAGE_ACK
             page, data = frame[3], frame[4:-1]
             self.pages_by[dest] += 1
-            self.tracker.store(dest, page, data)
+            if len(data) == 16:
+                self.tracker.store(dest, page, data)
             self.log_page(now, dest, page, data)
             label = f"page {page:02x} to {d} -> ack 01 00 0f f0  [{frame[3:-1].hex(' ')}]"
         else:
