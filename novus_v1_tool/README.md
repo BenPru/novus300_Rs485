@@ -10,7 +10,7 @@ What is known about the bus is in [docs/novus_panel_settings_reference.md](docs/
 |---|---|
 | `novus_join03.py` | CLI: dry runs (passive recording), joining a scan address, accessory ack mode (`--ack-only`, `--poll-reply`), replay of recordings (`--replay`) |
 | `novus_gui.py` | Browser GUI (NiceGUI): live status, fault code, polls per address, the 16 panel records, accessory 07, writing one record |
-| `novus_keepalive.py` | keep-alive for `07`: runs next to the GUI / Home Assistant on its own converter connection and answers `07` only while nobody else does (takes over after 2 missed polls, steps back after one collision). `--replay` for recordings |
+| `novus_keepalive.py` | keep-alive for `07`: runs next to the GUI / Home Assistant on its own converter connection and answers `07` only while nobody else does (takes over after 2 missed polls; while active it stays silent on one poll every 5 s to find out whether the real client is back). `--replay` for recordings |
 | `test_keepalive.py` | its tests against a simulated master (`.venv/bin/python -m unittest test_keepalive`) |
 | `novus_realcom.py` | REAL_COM decoder (copy of `custom_components/novus300bus/realcom.py`, keep both equal) |
 | `novus_timing.py`, `novus_probe.py`, `novus_realcom_probe.py` | earlier timing, protocol and converter probes |

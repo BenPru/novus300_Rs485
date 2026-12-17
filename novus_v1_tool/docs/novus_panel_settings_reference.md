@@ -499,7 +499,8 @@ EWT-Klappe ticked on the panel at 219 s (panel write `d2` = record a0), unit run
 - EWT-Klappe ticked with only the keep-alive running: the master sent page 00 to `07` twice about 1 s apart without an ack (2 misses), the keep-alive took over and acked, then answered the polls. No fault.
 - GUI started with Resume: one collision (one 0.95 s retry gap in the GUI log), keep-alive back to passive.
 - GUI pause 8 s: 2 misses (1.03 s gaps), keep-alive active. When the pause ended **both answered every poll with no miss**: the converter queues two clients' replies one after the other instead of mixing them, so a returning client is not always seen as a collision. GUI pause 12 s afterwards: no gap at all (the keep-alive answered), no fault (before: fault 97 after 11 misses).
-- Hence the probe: while active the keep-alive stays silent on one poll every 30 s; if the master moves on, someone else answers and it goes passive.
+- Hence the probe: while active the keep-alive stays silent on one poll every N s; if the master moves on, someone else answers and it goes passive.
+- `--probe 5` (now the default), `keepalive_20261217-101556`: GUI pause 8 s → 2 misses, takeover, one quiet probe miss during the pause, handback "found by a probe" 5 s after the pause ended. 3 misses in all, fault `00`.
 - Open: while both answer, a GUI write request may lose against the keep-alive's plain reply (the master takes the first one); the GUI then reports "WRITE FAILED" after 3 s.
 
 ### Tick EWT-Klappe from the power-on scan: no grant (`gui_20261216-224900`)

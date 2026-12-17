@@ -22,11 +22,12 @@ States:
             replies collided: back-off.
   back-off  stay silent once. If the master moves on, the real client answered: passive.
             If it misses again: active.
-  probe     while active, every --probe seconds (default 30): stay silent on one poll, like back-off.
+  probe     while active, every --probe seconds (default 5): stay silent on one poll, like back-off.
             Needed because the converter queues two clients' replies one after the other instead of
             letting them collide (17.12.2026: after a GUI pause both answered every poll, no miss),
             so a returning real client is not always seen as a collision. Costs one miss (1 s) per
             probe while the keep-alive is alone; the miss count restarts after every answer.
+            5 s tested on the unit (17.12.2026): handback 5 s after an 8 s GUI pause.
 
 The keep-alive never delays a reply, never answers a scan poll or another address, and never asks
 to write. Without --send nothing is transmitted (dry run). --replay FILE runs a recording through
@@ -56,7 +57,7 @@ assert REPLY.hex() == "010302070100f8"
 class KeepAlive:
     """The decision logic only: feed frames with their time, get the frames to send."""
 
-    def __init__(self, event, misses: int = 2, miss_gap_ms: float = MISS_GAP_MS, probe_s: float = 30) -> None:
+    def __init__(self, event, misses: int = 2, miss_gap_ms: float = MISS_GAP_MS, probe_s: float = 5) -> None:
         self.event = event
         self.probe_ms = probe_s * 1000
         self.active_since = 0.0  # time of the last takeover or probe
@@ -250,7 +251,7 @@ def main() -> None:
     ap.add_argument("port", nargs="?", type=int, default=4196)
     ap.add_argument("--send", action="store_true", help="really answer on the bus (default: dry run)")
     ap.add_argument("--misses", type=int, default=2, help="consecutive misses before taking over (1-8, default 2)")
-    ap.add_argument("--probe", type=float, default=30,
+    ap.add_argument("--probe", type=float, default=5,
                     help="while active, stay silent on one poll every N s to detect the real client (0 = off)")
     ap.add_argument("--status", type=float, default=600, help="status line every N seconds (default 600)")
     ap.add_argument("--raw", action="store_true", help="also keep a raw bus log (.log)")
