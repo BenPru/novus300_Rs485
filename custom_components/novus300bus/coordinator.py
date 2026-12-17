@@ -58,8 +58,14 @@ from .const import (
     FAN_IMBALANCE_KEYS,
 )
 from .capture import PassiveRecording
-from .xor_protocol import PANEL_TFT, PANELS, TFT_MODE_VALUES, TFT_MODES, NovusXorParser, bus_device, fault_device
-from .xor_responder import EWT_RECORD, XorResponder, build as xor_build, check_write, untick_record, write_frames
+from .xor_protocol import (
+    PANEL_TFT, PANELS, SETTINGS as XOR_SETTINGS, TFT_MODE_VALUES, TFT_MODES, NovusXorParser,
+    bus_device, fault_device,
+)
+from .xor_responder import (
+    CLOCK_RECORD, EWT_RECORD, XorResponder, build as xor_build, check_write, clock_record,
+    untick_record, write_frames,
+)
 from .protocol import (
     MODE_REQUEST_VALUES,
     NovusFrameParser,
@@ -259,7 +265,9 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             daemon=True,
         )
         self._thread.start()
-        if not self.read_only and self._config.get(CONF_DAILY_TIME_SYNC, DEFAULT_DAILY_TIME_SYNC) and str(
+        if (not self.read_only or self.xor_write_enabled) and self._config.get(
+            CONF_DAILY_TIME_SYNC, DEFAULT_DAILY_TIME_SYNC
+        ) and str(
             self._config[CONF_SERIAL_PORT]
         ).startswith("socket://"):
             self._cancel_time_sync = async_track_time_change(
@@ -507,8 +515,16 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             raise HomeAssistantError(str(err)) from err
         await self._async_xor_job(EWT_RECORD, data, None)
 
-    async def _async_xor_job(self, record: int, data: bytes, byte: int | None) -> None:
-        """Queue one write at the responder, wait for the grant, then for the panel copy."""
+    async def _async_xor_job(
+        self, record: int, data: bytes, byte: int | None, *,
+        refresh: Callable[[], bytes] | None = None,
+        expect: Callable[[bytes], bool] | None = None,
+    ) -> None:
+        """Queue one write at the responder, wait for the grant, then for the panel copy.
+
+        `refresh` builds the data again at the grant (the clock); `expect` checks the
+        panel copy instead of comparing it with the data (the filter reset bit is not kept).
+        """
         with self._serial_lock:
             realcom = self._transport is not None and bool(self._transport.realcom)
         frames = (
@@ -522,7 +538,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             responder = self._xor_write_guard()
             with self._responder_lock:
                 try:
-                    job = responder.request_write(record, data, monotonic(), byte=byte)
+                    job = responder.request_write(record, data, monotonic(), byte=byte, refresh=refresh)
                 except ValueError as err:
                     raise HomeAssistantError(str(err)) from err
             while True:
@@ -535,7 +551,10 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                 raise HomeAssistantError(f"The Novus did not take the write: {job.reason}")
             for _ in range(40):
                 seen = self._panel_records.get(record)
-                if seen and seen[0] > job.sent_at and seen[1][offset : offset + len(data)] == data:
+                if seen and seen[0] > job.sent_at and (
+                    expect(seen[1]) if expect is not None
+                    else seen[1][offset : offset + len(job.data)] == job.data
+                ):
                     return
                 await asyncio.sleep(0.05)
             raise HomeAssistantError(
@@ -929,6 +948,9 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     async def async_write_settings(self, settings: dict[str, int | float]) -> None:
         """Store menu settings in the unit, as the panel does when saving."""
+        if self.xor_write_enabled:
+            await self._async_write_xor_settings(settings)
+            return
         self.ensure_writable()
         for key in FAN_IMBALANCE_KEYS:
             if key in settings and (
@@ -946,6 +968,32 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             await asyncio.sleep(1)
         self._counter_store.async_delay_save(self._persisted_values, 5)
         self.async_set_updated_data(dict(self._values))
+
+    async def _async_write_xor_settings(self, settings: dict[str, int | float]) -> None:
+        """XOR: one-byte writes to record 30 (fan slave page 10) through 07, changed values only."""
+        byte_of = {key: byte for byte, key in XOR_SETTINGS.items()}
+        unsupported = [key for key in settings if key in SETTING_DEFAULTS and key not in byte_of]
+        if unsupported:
+            raise HomeAssistantError(
+                f"Not writable on the XOR bus: {', '.join(sorted(unsupported))}"
+            )
+        writes = []
+        for key, value in settings.items():
+            if key not in byte_of or isinstance(value, bool):
+                continue
+            value = int(value)
+            if self._values.get(key) == value:
+                continue
+            try:
+                check_write(0x30, byte_of[key], bytes((value,)))
+            except (ValueError, OverflowError) as err:
+                raise HomeAssistantError(str(err)) from err
+            writes.append((key, byte_of[key], value))
+        for key, byte, value in writes:
+            await self.async_write_xor(0x30, byte, bytes((value,)))
+            self._values[key] = value
+        if writes:
+            self.async_set_updated_data(dict(self._values))
 
     def unit_values(self) -> dict[str, NovusValue]:
         """Return all known values, including restored ones."""
@@ -1026,6 +1074,14 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     async def async_reset_filter(self) -> None:
         """Restart the filter run time at the configured interval."""
+        if self.xor_write_enabled:
+            # Record 20 byte 4 bit 0 (tested 17.12.2026): the master restarts the interval,
+            # clears the counter (bytes 10-11) and keeps 00 in byte 4.
+            check_write(0x20, 4, b"\x01")
+            await self._async_xor_job(
+                0x20, b"\x01", 4, expect=lambda record: record[9:11] == b"\x00\x00"
+            )
+            return
         self.ensure_writable()
         days = self.filter_interval_days()
         if days not in FILTER_INTERVAL_DAYS:
@@ -1073,6 +1129,9 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     async def async_sync_clock(self) -> None:
         """Set the unit's date and time to Home Assistant's local time."""
+        if self.xor_write_enabled:
+            await self._async_sync_xor_clock()
+            return
         self.ensure_writable()
         for _ in range(3):
             moment = dt_util.now()
@@ -1088,6 +1147,26 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                 if self._clock_seen_after_sync() and isinstance(drift, float) and abs(drift) <= 3:
                     return
         raise HomeAssistantError("Novus did not confirm the new time")
+
+    async def _async_sync_xor_clock(self) -> None:
+        """XOR: the full record 00 with byte 1 = 01, as the panel sets the clock (tested 17.12.2026).
+
+        The time, mode and run state are taken when the master grants, so the unit gets the
+        time of the moment the record goes out, and its mode and run state unchanged.
+        """
+        parser = self._parser
+
+        def build() -> bytes:
+            clock = parser.last_clock_payload if isinstance(parser, NovusXorParser) else None
+            if clock is None or len(clock) < 10:
+                raise ValueError("no clock frame seen")
+            return clock_record(dt_util.now(), clock[8], clock[9])
+
+        try:
+            placeholder = build()
+        except ValueError as err:
+            raise HomeAssistantError(f"Cannot set the clock: {err}") from err
+        await self._async_xor_job(CLOCK_RECORD, placeholder, None, refresh=build)
 
     def _clock_seen_after_sync(self) -> bool:
         """Return whether a clock broadcast arrived within the last 6 seconds."""

@@ -84,7 +84,7 @@
           "filter_interval_days": "Filterintervall",
           "automatic": "Automatik-Modus"
         },
-        "description": "{source}\n\nEin Profilwechsel speichert nur die Profilauswahl und lädt die Integration neu; andere Änderungen dieses Formulars werden dabei ignoriert. XOR ist nur lesend. CRC16 nur bei bestätigter CRC16-Anlage auswählen.",
+        "description": "{source}\n\nEin Profilwechsel speichert nur die Profilauswahl und lädt die Integration neu; andere Änderungen dieses Formulars werden dabei ignoriert. XOR ist nur lesend, außer mit Schreibzugang über EWT-Klappe (TFT-Bedienteil). CRC16 nur bei bestätigter CRC16-Anlage auswählen.",
         "sections": {
           "fan_level_1": {
             "name": "Lüftungsstufe 1",

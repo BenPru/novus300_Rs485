@@ -163,7 +163,10 @@ class WriteTest(unittest.IsolatedAsyncioTestCase):
     async def test_refused_writes_send_nothing(self):
         self.bus.join()
         for args, message in (
-            ((0x20, 4, b"\x01"), "not supported"),
+            ((0x20, 5, b"\x01"), "not supported"),
+            ((0x20, 4, b"\x02"), "not allowed"),  # only the reset bit
+            ((0x30, 1, bytes((16,))), "not allowed"),  # below 17 %
+            ((0x30, 10, bytes((7,))), "not allowed"),  # boost minutes off the 5-minute grid
             ((0x00, 9, b"\x07"), "not allowed"),
             ((0x00, 9, b"\x01\x02"), "not allowed"),
             ((0xA0, 1, b"\x00"), "not supported"),  # unticking: only the full record, see leave
@@ -403,7 +406,8 @@ class EntityWriteTest(unittest.IsolatedAsyncioTestCase):
     async def test_boost_button_only_with_write_access(self):
         from custom_components.novus300bus.button import async_setup_entry as setup_buttons
 
-        for write, names in ((True, ["NovusPassiveRecordingButton", "NovusBoostButton", "NovusEwtUntickButton"]),
+        for write, names in ((True, ["NovusPassiveRecordingButton", "NovusBoostButton", "NovusFilterResetButton",
+                                     "NovusEwtUntickButton"]),
                              (False, ["NovusPassiveRecordingButton"])):
             co = coordinator()
             co._config = {"hardware_profile": "xor", "xor_panel": "tft", "xor_write": write}
@@ -411,6 +415,148 @@ class EntityWriteTest(unittest.IsolatedAsyncioTestCase):
             added = []
             await setup_buttons(Mock(), entry, added.extend)
             self.assertEqual([type(b).__name__ for b in added], names)
+
+
+class SettingsWriteTest(unittest.IsolatedAsyncioTestCase):
+    """Record 30 settings, filter reset and clock through 07 (live tests 17.12.2026)."""
+
+    def setUp(self):
+        self.bus = Bus()
+        self.addCleanup(self.bus.stop)
+        self.bus.join()
+        self.bus.send(clock_frame())  # mode 01, run 01
+
+    def grant(self, flag, page, data_frame, panel_page, record):
+        """Play the master: poll -> our request, grant -> our data, then the panel copy."""
+        self.assertEqual(self.bus.send(POLL07)[0][3], flag)
+        self.assertEqual(self.bus.send(build(0x07, 0x03, bytes((page, 0x10))), 0.005), [data_frame])
+        self.bus.send(build(0x02, 0x04, bytes((panel_page,)) + record), 0.05)
+
+    async def drive(self, call, *steps):
+        task = asyncio.create_task(call)
+        for step in steps:
+            await asyncio.sleep(0.01)
+            step()
+            await asyncio.sleep(0.06)
+        await task
+
+    async def test_settings_write_changed_record_30_bytes_only(self):
+        co = self.bus.co
+        co._values.update(fan_level_1_percentage=54, fan_level_2_percentage=55,
+                          fan_level_3_percentage=74, boost_duration_minutes=45)
+        record = bytearray.fromhex("36 37 4a 08 00 0e 00 0e 00 2d 2d 5a 02 64 01 00")
+
+        def level_1():
+            record[0] = 55  # 17.12.2026: 01 02 04 30 37, request cf, grant 90 10
+            self.grant(0xCF, 0x90, build(0x01, 0x04, b"\x30\x37"), 0x30, bytes(record))
+
+        def boost():
+            record[9] = 50
+            self.grant(0xCF, 0x90, build(0x01, 0x04, b"\x39\x32"), 0x30, bytes(record))
+
+        await self.drive(co.async_write_settings({
+            "fan_level_1_percentage": 55, "fan_level_2_percentage": 55,  # unchanged: not written
+            "boost_duration_minutes": 50,
+        }), level_1, boost)
+        self.assertEqual((co._values["fan_level_1_percentage"], co._values["boost_duration_minutes"]), (55, 50))
+        self.assertEqual(self.bus.co._responder.stats["writes"], 2)
+
+    async def test_settings_refuse_what_the_xor_bus_cannot_write(self):
+        before = len(self.bus.port.writes)
+        with self.assertRaisesRegex(HomeAssistantError, "Not writable on the XOR bus"):
+            await self.bus.co.async_write_settings({"fan_level_1_imbalance": 2.0})
+        with self.assertRaisesRegex(HomeAssistantError, "not allowed"):
+            await self.bus.co.async_write_settings({"fan_level_1_percentage": 10})
+        self.assertIsNone(self.bus.co._responder.job)
+        self.assertEqual(len(self.bus.port.writes), before)
+
+    async def test_filter_reset_is_confirmed_by_the_cleared_counter(self):
+        # 17.12.2026: data 01 02 04 23 01; the panel copy has byte 4 = 00 again, days 5a, counter 0
+        after = bytes.fromhex("01 01 5a 00 7f 00 00 01 00 00 00 00 01 01 00 00")
+        await self.drive(self.bus.co.async_reset_filter(), lambda: self.grant(
+            0xC7, 0x80, build(0x01, 0x04, b"\x23\x01"), 0x20, after))
+
+    async def test_clock_record_is_built_at_the_grant(self):
+        from datetime import datetime
+
+        moments = iter([datetime(2026, 12, 17, 19, 7, 0), datetime(2026, 12, 17, 19, 7, 40)])
+        sent = bytes.fromhex("01 28 07 13 03 11 0c 1a 01 01 00 00 00 00 00 00")  # test D
+        with patch("custom_components.novus300bus.coordinator.dt_util.now", lambda: next(moments)):
+            await self.drive(self.bus.co.async_sync_clock(), lambda: self.grant(
+                0xB7, 0x60, build(0x01, 0x04, b"\x00" + sent), 0x00, sent))
+
+    async def test_clock_needs_a_clock_frame(self):
+        bus = Bus()
+        self.addCleanup(bus.stop)
+        bus.join()
+        with self.assertRaisesRegex(HomeAssistantError, "no clock frame"):
+            await bus.co.async_sync_clock()
+
+    async def test_without_write_access_these_stay_read_only(self):
+        co = coordinator()
+        co._config = {"hardware_profile": "xor", "xor_panel": "tft"}
+        for call in (co.async_reset_filter(), co.async_sync_clock(),
+                     co.async_write_settings({"fan_level_1_percentage": 55})):
+            with self.assertRaisesRegex(HomeAssistantError, "enable write access"):
+                await call
+
+
+class XorSettingsFlowTest(unittest.IsolatedAsyncioTestCase):
+    def flow(self, write=True):
+        co = coordinator()
+        co._config = {"hardware_profile": "xor", "xor_panel": "tft", "xor_write": write}
+        co._values.update(fan_level_1_percentage=54, fan_level_2_percentage=55,
+                          fan_level_3_percentage=74, boost_duration_minutes=45,
+                          away_duration_minutes=45)
+        co.async_write_settings = AsyncMock()
+        entry = SimpleNamespace(options={"hardware_profile": "xor"}, data={"xor_panel": "tft"},
+                                runtime_data=co)
+        flow = NovusOptionsFlow(entry)
+        flow.hass = SimpleNamespace(config=SimpleNamespace(language="en"))
+        flow.async_show_form = Mock(side_effect=lambda **kwargs: kwargs)
+        flow._save = Mock(return_value={"type": "create_entry"})
+        return flow, co
+
+    @staticmethod
+    def form_input(l1=54, l2=55, l3=74, boost="45", away="45"):
+        return {"hardware_profile": "xor", "daily_time_sync": True,
+                "fan_level_1": {"fan_level_1_percentage": l1},
+                "fan_level_2": {"fan_level_2_percentage": l2},
+                "fan_level_3": {"fan_level_3_percentage": l3},
+                "boost_duration_minutes": boost, "away_duration_minutes": away}
+
+    async def test_form_shows_the_settings_only_with_write_access(self):
+        flow, _ = self.flow()
+        fields = [str(k) for k in (await flow.async_step_general())["data_schema"].schema]
+        self.assertEqual(fields, ["hardware_profile", "daily_time_sync", "fan_level_1",
+                                  "fan_level_2", "fan_level_3", "boost_duration_minutes",
+                                  "away_duration_minutes"])
+        flow, _ = self.flow(write=False)
+        fields = [str(k) for k in (await flow.async_step_general())["data_schema"].schema]
+        self.assertEqual(fields, ["hardware_profile"])
+
+    async def test_save_writes_the_settings(self):
+        flow, co = self.flow()
+        await flow.async_step_general(self.form_input(l1=50, boost="50"))
+        co.async_write_settings.assert_awaited_once_with({
+            "fan_level_1_percentage": 50, "fan_level_2_percentage": 55,
+            "fan_level_3_percentage": 74, "boost_duration_minutes": 50,
+            "away_duration_minutes": 45})
+        saved = flow._save.call_args.args[0]
+        self.assertEqual((saved["fan_level_1_percentage"], saved["daily_time_sync"]), (50, True))
+
+    async def test_levels_must_rise(self):
+        flow, co = self.flow()
+        form = await flow.async_step_general(self.form_input(l1=55))  # = level 2
+        self.assertEqual(form["errors"], {"base": "levels_order"})
+        co.async_write_settings.assert_not_awaited()
+
+    async def test_write_failure_keeps_the_form(self):
+        flow, co = self.flow()
+        co.async_write_settings.side_effect = HomeAssistantError("no grant after 40 requests")
+        form = await flow.async_step_general(self.form_input(l1=50))
+        self.assertEqual(form["errors"], {"base": "write_failed"})
+        flow._save.assert_not_called()
 
 
 _real_sleep = asyncio.sleep

@@ -24,6 +24,7 @@ Times are in seconds (monotonic); the tests run on virtual time.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import reduce
 from operator import xor
@@ -46,7 +47,20 @@ WRITE_TIMEOUT = 8.0  # the keep-alive keeps answering up to 5 s after a host com
 XOR_WRITES: dict[tuple[int, int], tuple[int, frozenset[int], str]] = {
     (0x00, 9): (1, frozenset({0, 1, 2, 3, 4, 5, 6, 8}), "mode (0 on, 1-3 levels, 4 boost, 5 away, 6 auto, 8 standby)"),
     (0x40, 1): (1, frozenset(range(150, 256)), "bypass upper threshold, 0.1 degC (low byte; 15.0-25.5)"),
+    # Record 30 = fan slave page 10 (live test 17.12.2026, byte 1 54 -> 55 -> 54 %; bytes 2, 3,
+    # 10, 11 by the same mechanism). Grids as in the CRC16 settings dialog.
+    (0x30, 1): (1, frozenset(range(17, 101)), "fan level 1 supply %"),
+    (0x30, 2): (1, frozenset(range(17, 101)), "fan level 2 supply %"),
+    (0x30, 3): (1, frozenset(range(17, 101)), "fan level 3 supply %"),
+    (0x30, 10): (1, frozenset(range(5, 121, 5)), "boost duration, minutes"),
+    (0x30, 11): (1, frozenset({15, 30, 45}), "away duration, minutes per hour"),
+    # Record 20 byte 4 bit 0 = filter reset (live test 17.12.2026: 90 days, counter cleared;
+    # the master acts on the bit and keeps 00 in the record).
+    (0x20, 4): (1, frozenset({0x01}), "filter reset"),
 }
+# Setting the clock (live test 17.12.2026): the full record 00 with byte 1 = 01, as the panel
+# writes it; see clock_record. The master passes it to the panel unchanged.
+CLOCK_RECORD = 0x00
 # Unticking EWT-Klappe from 07 (16.12.2026, 1524 s): the full record a0 as the master has it,
 # with byte 1 = 00 (request 87 01 00, grant 00 10, data 01 11 04 a0 00 32 ...); see untick_record.
 EWT_RECORD = 0xA0
@@ -67,6 +81,17 @@ def build(dest: int, kind: int, payload: bytes = b"") -> bytes:
 
 POLL_REPLY = build(MASTER, 0x02, bytes((ADDRESS, 0x01, 0x00)))  # 01 03 02 07 01 00 f8
 PAGE_ACK = build(MASTER, 0x0F)  # 01 00 0f f0
+
+
+def clock_record(moment, mode: int, run: int) -> bytes:
+    """Record 00 that sets the clock: 01, s m h weekday (Monday 0) d m y in binary, mode, run.
+
+    Mode and run must be the unit's current ones (clock frame bytes 8 and 9).
+    """
+    return bytes((
+        0x01, moment.second, moment.minute, moment.hour, moment.weekday(),
+        moment.day, moment.month, moment.year % 100, mode, run,
+    )) + bytes(6)
 
 
 def check_write(record: int, byte: int, data: bytes) -> str:
@@ -114,6 +139,8 @@ class WriteJob:
     reason: str = ""
     sent_at: float | None = None
     frame: bytes = field(default=b"", repr=False)
+    # Called at the grant (reader thread) to build the data then, e.g. the current time.
+    refresh: Callable[[], bytes] | None = field(default=None, repr=False)
 
     @property
     def page(self) -> int:
@@ -140,7 +167,10 @@ class XorResponder:
 
     # -- writes ---------------------------------------------------------------------------
 
-    def request_write(self, record: int, data: bytes, now: float, byte: int | None = None) -> WriteJob:
+    def request_write(
+        self, record: int, data: bytes, now: float, byte: int | None = None,
+        refresh: Callable[[], bytes] | None = None,
+    ) -> WriteJob:
         """Queue a write of a full record (byte None, 16 bytes) or of `data` from `byte` (1-16).
 
         Raises ValueError for a malformed write or while another write is still running.
@@ -157,7 +187,7 @@ class XorResponder:
             if not 1 <= byte <= 16 or not 1 <= len(data) <= 16 - byte + 1 or len(data) > 15:
                 raise ValueError("a short write is 1-15 bytes inside the record")
             address = record + byte - 1
-        self.job = WriteJob(record, address, bytes(data), now)
+        self.job = WriteJob(record, address, bytes(data), now, refresh=refresh)
         return self.job
 
     def tick(self, now: float) -> WriteJob | None:
@@ -233,6 +263,16 @@ class XorResponder:
         if payload != bytes((job.page, 0x10)):
             job.state, job.reason = "failed", f"unexpected grant {payload.hex(' ')}"
             return None
+        if job.refresh is not None:
+            try:
+                data = bytes(job.refresh())
+            except Exception as err:  # noqa: BLE001 - never let the reader thread die
+                data, job.reason = b"", f"refresh failed: {err}"
+            if len(data) != len(job.data):
+                job.state = "failed"
+                job.reason = job.reason or "refresh changed the length"
+                return None
+            job.data = data
         job.frame = build(MASTER, DATA, bytes((job.address,)) + job.data)
         job.state, job.sent_at = "sent", now
         self.stats["writes"] += 1

@@ -324,6 +324,11 @@ class NovusXorParser:
             return values
         return {}
 
+    @property
+    def last_clock_payload(self) -> bytes | None:
+        """The last clock frame payload (byte 0 fault, 1-7 BCD time, 8 mode, 9 run)."""
+        return self._last_clock_payload
+
     def _decode_run_state(self, payload: bytes) -> dict[str, NovusValue]:
         """Clock bytes 8/9: mode and run flag (0 while stopped or starting).
 

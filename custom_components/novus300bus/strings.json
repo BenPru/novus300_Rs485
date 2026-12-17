@@ -84,7 +84,7 @@
           "filter_interval_days": "Filter interval",
           "automatic": "Automatic mode"
         },
-        "description": "{source}\n\nChanging the hardware/firmware profile saves only that selection and reloads the integration; other edits in this submission are ignored. XOR is read-only; switch back to CRC16 only on a confirmed CRC16 installation.",
+        "description": "{source}\n\nChanging the hardware/firmware profile saves only that selection and reloads the integration; other edits in this submission are ignored. XOR is read-only unless write access via EWT-Klappe is on (TFT panel); switch back to CRC16 only on a confirmed CRC16 installation.",
         "sections": {
           "fan_level_1": {
             "name": "Ventilation level 1",

@@ -79,7 +79,8 @@ PLATFORMS = (
 
 def _platforms(coordinator: NovusCoordinator) -> tuple[Platform, ...]:
     if coordinator.xor_tft:
-        # Read-only mapping onto the regular entities; writes raise in the coordinator.
+        # The regular entities; writes go through 07 with write access via EWT-Klappe
+        # (mode, standby, boost, filter reset, settings, clock) and raise without it.
         return (Platform.SENSOR, Platform.BUTTON, Platform.SELECT, Platform.SWITCH)
     if coordinator.read_only:
         # XOR with the LED panel, or the panel not detected yet: run state switch only.
