@@ -666,6 +666,18 @@ The fan slave uses one-byte writes to the master after its grant:
   | 164.02 s | master → `04` p00 byte 1 `02` → `01` | fan slave switched |
 
   - One 6-byte frame changes the mode; no record 20 write needed. The fan slave follows within one 5 s page cycle (here 1.8 s + 0.8 s).
+- **Standby by one byte works too** (`gui_20261217-124031`, 17.12.2026, GUI "Write one byte": record 00 byte 9 := `08`; user check: unit went to standby):
+
+  | Time | Frame | Meaning |
+  |---|---|---|
+  | 701.95 s | `01 03 02 b7 01 00 48` → grant `07 02 03 60 10` | request record 00 |
+  | 701.99 s | `01 02 04 08 08 f9` | record 00 byte 9 := `08` |
+  | 702.03 s | master → `02` page 00: `02 06 0d 0c 03 11 0c 1a 08 01 …` | panel gets mode 8 (run still `01`) |
+  | 702.18 s | clock **mode 8, run 1** | normal cycle `02 04 05 07` goes on; fan slave still reports `1d` |
+  | 708.04 s | clock **mode 8, run 0** | 6 s later: the master stops; from here only `02` and the clock, 1/s |
+
+  - No page to the fan slave in those 6 s and no panel write afterwards; the master runs the stop itself.
+  - After that `07` is no longer polled, so the way back is the panel (5 s press) or "At next power-on".
 - The LED-unit sequence below (#10) was decoded with the old parser; it may contain short frames to `01` as well.
 
 ### Write handshake: the fan slave can write too (boost expiry)
