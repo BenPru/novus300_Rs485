@@ -22,6 +22,11 @@ States:
             replies collided: back-off.
   back-off  stay silent once. If the master moves on, the real client answered: passive.
             If it misses again: active.
+  probe     while active, every --probe seconds (default 30): stay silent on one poll, like back-off.
+            Needed because the converter queues two clients' replies one after the other instead of
+            letting them collide (17.12.2026: after a GUI pause both answered every poll, no miss),
+            so a returning real client is not always seen as a collision. Costs one miss (1 s) per
+            probe while the keep-alive is alone; the miss count restarts after every answer.
 
 The keep-alive never delays a reply, never answers a scan poll or another address, and never asks
 to write. Without --send nothing is transmitted (dry run). --replay FILE runs a recording through
@@ -51,8 +56,10 @@ assert REPLY.hex() == "010302070100f8"
 class KeepAlive:
     """The decision logic only: feed frames with their time, get the frames to send."""
 
-    def __init__(self, event, misses: int = 2, miss_gap_ms: float = MISS_GAP_MS) -> None:
+    def __init__(self, event, misses: int = 2, miss_gap_ms: float = MISS_GAP_MS, probe_s: float = 30) -> None:
         self.event = event
+        self.probe_ms = probe_s * 1000
+        self.active_since = 0.0  # time of the last takeover or probe
         self.misses_needed = misses
         self.miss_gap_ms = miss_gap_ms
         self.state = "passive"
@@ -66,12 +73,16 @@ class KeepAlive:
         self.acked = 0
         self.takeovers = 0
         self.backoffs = 0
+        self.probes = 0
+        self.probing = False
         self.total_misses = 0
 
     def _set(self, state: str, now: float, why: str) -> None:
         if state != self.state:
             self.event(f"{self.state} -> {state}: {why}")
             self.state = state
+            if state == "active":
+                self.active_since = now
             self.takeovers += state == "active"
             self.backoffs += state == "back-off"
 
@@ -94,11 +105,11 @@ class KeepAlive:
             miss = (prev is not None and prev[:3] == bytes((ADDR, 0x00, 0x01)) and self.prev_poll_t is not None
                     and now - self.prev_poll_t > self.miss_gap_ms)
             self.prev_poll_t = now
-            return self._decide(miss, now, REPLY, "poll")
+            return self._decide(miss, now, REPLY, "poll", probe_ok=True)
         miss = prev == frame  # the same page again with nothing in between: not acked
         return self._decide(miss, now, PAGE_ACK, f"page {frame[3]:02x}")
 
-    def _decide(self, miss: bool, now: float, reply: bytes, what: str) -> bytes | None:
+    def _decide(self, miss: bool, now: float, reply: bytes, what: str, probe_ok: bool = False) -> bytes | None:
         if miss:
             self.misses += 1
             self.total_misses += 1
@@ -113,11 +124,19 @@ class KeepAlive:
             if miss:
                 self._set("back-off", now, "our last reply was lost (collision: the real client is back?)")
                 return None
+            if probe_ok and self.probe_ms and now - self.active_since >= self.probe_ms:
+                self.probes += 1  # quiet: logged only if the probe finds the real client
+                self.state, self.probing = "back-off", True
+                return None
         else:  # back-off
-            if miss:
+            probing, self.probing = self.probing, False
+            if miss and probing:
+                self.state, self.active_since = "active", now  # still alone: carry on, quietly
+            elif miss:
                 self._set("active", now, "nobody answered while we were silent")
             else:
-                self._set("passive", now, "the master moved on: the real client answers 07")
+                self._set("passive", now, "the master moved on: the real client answers 07"
+                          + (" (found by a probe)" if probing else ""))
                 return None
         if self.state != "active":
             return None
@@ -129,7 +148,7 @@ class KeepAlive:
 
     def status(self) -> str:
         return (f"state {self.state}, frames {self.frames}, polls to 07 {self.polls07}, misses seen {self.total_misses}, takeovers {self.takeovers}, "
-                f"back-offs {self.backoffs}, polls answered {self.answered}, pages acked {self.acked}")
+                f"back-offs {self.backoffs} (probes {self.probes}), polls answered {self.answered}, pages acked {self.acked}")
 
 
 def replay(path: str, misses: int) -> KeepAlive:
@@ -175,9 +194,9 @@ def live(args) -> None:
         ev.write(line + "\n")
         ev.flush()
 
-    ka = KeepAlive(event, args.misses)
+    ka = KeepAlive(event, args.misses, probe_s=args.probe)
     event(f"keep-alive for 07 on {args.host}:{args.port}, {'SEND' if args.send else 'DRY RUN (nothing is sent)'}, "
-          f"takes over after {args.misses} misses; log {base}.txt")
+          f"takes over after {args.misses} misses, probes every {args.probe:g} s while active; log {base}.txt")
     last_status = now_ms()
     while not stop:
         try:
@@ -231,6 +250,8 @@ def main() -> None:
     ap.add_argument("port", nargs="?", type=int, default=4196)
     ap.add_argument("--send", action="store_true", help="really answer on the bus (default: dry run)")
     ap.add_argument("--misses", type=int, default=2, help="consecutive misses before taking over (1-8, default 2)")
+    ap.add_argument("--probe", type=float, default=30,
+                    help="while active, stay silent on one poll every N s to detect the real client (0 = off)")
     ap.add_argument("--status", type=float, default=600, help="status line every N seconds (default 600)")
     ap.add_argument("--raw", action="store_true", help="also keep a raw bus log (.log)")
     ap.add_argument("--out", help="log name (default keepalive_<time>, in captures/)")

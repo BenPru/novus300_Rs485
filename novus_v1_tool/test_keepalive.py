@@ -173,19 +173,42 @@ class KeepAliveTest(unittest.TestCase):
         self.assertLessEqual(m.max_misses, 1)
         self.assertEqual(ka.state, "passive")
 
-    def test_clean_overlay_both_keep_answering_harmlessly(self):
+    def test_clean_overlay_probe_finds_the_client(self):
+        """Seen 17.12.2026: the converter queues both replies, no collision. The probe hands back."""
         ka, client, m = self.make(clean_overlay=True)
         client.alive = False
         m.run(20_000)
-        client.alive = True
-        m.run(20_000)  # identical replies overlay: no miss, both answer
-        self.assertEqual(m.max_misses, 2)
         self.assertEqual(ka.state, "active")
-        client.alive = False
+        client.alive = True
         m.misses = m.max_misses = 0
-        m.run(20_000)  # the client leaves again: the keep-alive is still there
-        self.assertFalse(m.fault)
+        m.run(40_000)  # both answer without a miss until the next probe (<= 30 s)
         self.assertEqual(m.max_misses, 0)
+        self.assertEqual(ka.state, "passive")
+        self.assertTrue(any("found by a probe" in line for line in self.log))
+        client.alive = False
+        m.run(20_000)  # the client leaves again: takeover as usual
+        self.assertFalse(m.fault)
+        self.assertEqual(ka.state, "active")
+
+    def test_probe_while_alone_costs_one_miss(self):
+        ka, client, m = self.make()
+        client.alive = False
+        m.run(200_000)
+        self.assertFalse(m.fault)
+        self.assertEqual(m.max_misses, 2)  # the takeover; each probe adds a single miss
+        self.assertGreaterEqual(ka.probes, 5)
+        self.assertEqual(ka.state, "active")
+        self.assertLess(len(self.log), 10)  # probes are quiet
+
+    def test_probe_off(self):
+        ka = KeepAlive(lambda _: None, misses=2, probe_s=0)
+        client = RealClient()
+        m = Master(ka, client, clean_overlay=True)
+        client.alive = False
+        m.run(10_000)
+        client.alive = True
+        m.run(60_000)
+        self.assertEqual(ka.state, "active")  # without probes it never notices the client
 
     def test_power_on_without_client(self):
         ka, client, m = self.make()

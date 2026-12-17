@@ -492,6 +492,16 @@ EWT-Klappe ticked on the panel at 219 s (panel write `d2` = record a0), unit run
 - **Recovery from fault 97 by a mains cycle, responder running (same log, 16.12.2026):** mains off at about 753 s for 15 s. Scan at 769.24 s (3 polls to `07`, not answered as a scan), dump to the panel (record a0 byte 1 `02`, EWT still ticked), first poll to `07` after the dump at 770.72 s answered at once, first clock frame 40 ms later with **fault `00`**, run 1 at 785.5 s. Last 10 s: `02`, `04`, `05`, `07` about 7.4/s each. So a socket power cycle with the responder running clears fault 97 without the panel.
 - **A responder restart must stay under about 10 s;** 9 s was fine, 12 s gave fault 97. Even a short outage freezes the bus for its duration. A service restart (a few seconds) fits; a host reboot does not, and then needs a mains cycle with the responder running.
 
+### Keep-alive next to the GUI (`keepalive_20261217-100402`, `gui_20261217-100543`, 17.12.2026)
+
+`novus_keepalive.py --send` on a third converter connection (Home Assistant passive, GUI, keep-alive: the Waveshare accepts all three).
+
+- EWT-Klappe ticked with only the keep-alive running: the master sent page 00 to `07` twice about 1 s apart without an ack (2 misses), the keep-alive took over and acked, then answered the polls. No fault.
+- GUI started with Resume: one collision (one 0.95 s retry gap in the GUI log), keep-alive back to passive.
+- GUI pause 8 s: 2 misses (1.03 s gaps), keep-alive active. When the pause ended **both answered every poll with no miss**: the converter queues two clients' replies one after the other instead of mixing them, so a returning client is not always seen as a collision. GUI pause 12 s afterwards: no gap at all (the keep-alive answered), no fault (before: fault 97 after 11 misses).
+- Hence the probe: while active the keep-alive stays silent on one poll every 30 s; if the master moves on, someone else answers and it goes passive.
+- Open: while both answer, a GUI write request may lose against the keep-alive's plain reply (the master takes the first one); the GUI then reports "WRITE FAILED" after 3 s.
+
 ### Tick EWT-Klappe from the power-on scan: no grant (`gui_20261216-224900`)
 
 Idea: the power-on scan polls `07` even with EWT-Klappe unticked (3 fast polls, 20 ms apart, e.g. 289.39/289.41/289.43 s in `-181427`). Answer one of them with a write request for record a0 and set byte 1 to `02`. Then a mains power cycle (remote socket) gives `07` bus access from any state, without the panel.
