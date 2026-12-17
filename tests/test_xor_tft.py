@@ -1,4 +1,4 @@
-"""XOR TFT layout: XOR values mapped onto the regular entities, strictly read-only.
+"""XOR bus, TFT panel: XOR values mapped onto the regular entities, strictly read-only.
 
 Payloads are copied from owner-labelled passive captures of a Novus 300 with TFT panel
 (SWZ.0015/0016, ETA.0017, ST0.0040), December 2026.
@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from homeassistant.const import Platform
 from homeassistant.exceptions import HomeAssistantError
 
-from custom_components.novus300bus import _platforms, _remove_xor_tft_noise
+from custom_components.novus300bus import _platforms, _remove_xor_noise
 from custom_components.novus300bus.select import NovusModeSelect
 from custom_components.novus300bus.sensor import NovusSensor, XOR_TFT_SENSORS
 from custom_components.novus300bus.switch import NovusPowerSwitch
@@ -43,8 +43,8 @@ COUNTERS = frame(0x02, 0x04, "f0 00 00 38 12 ab 00 0d 13 03 56 00 0d 00 00 7c 00
 PANEL_COMMAND = frame(0x01, 0x04, "00 02 34 14 17 00 0e 0c 1a 01 01 00 00 00 00 00 00")
 
 
-def decode(stream, size=5, layout="tft"):
-    parser = NovusXorParser(layout=layout)
+def decode(stream, size=5, panel="tft"):
+    parser = NovusXorParser(panel=panel)
     merged = {}
     for offset in range(0, len(stream), size):
         for reading in parser.feed(stream[offset : offset + size]):
@@ -95,7 +95,7 @@ class XorTftParserTest(unittest.TestCase):
 
     def test_stage_changes_in_order_and_panel_command_ignored(self):
         stream = UNIT_P00_STAGE_2 + PANEL_COMMAND + UNIT_P00_STAGE_1 + UNIT_P00_STAGE_2
-        parser = NovusXorParser(layout="tft")
+        parser = NovusXorParser(panel="tft")
         modes = [
             r["ventilation_mode"]
             for offset in range(0, len(stream), 3)
@@ -104,19 +104,21 @@ class XorTftParserTest(unittest.TestCase):
         ]
         self.assertEqual(modes, ["level_2", "level_1", "level_2"])
 
-    def test_issue10_layout_does_not_emit_regular_keys(self):
-        values = decode(UNIT_P00_STAGE_2 + UNIT_P10 + COUNTERS + clock(2, 1), layout="issue10")
-        for key in ("ventilation_mode", "run_state", "operating_time", "fan_level_1_percentage", "clock"):
-            self.assertNotIn(key, values)
+    def test_led_panel_shares_pages_but_not_the_tft_mode(self):
+        values = decode(UNIT_P00_STAGE_2 + UNIT_P10 + COUNTERS + clock(3, 1), panel="led")
+        self.assertNotIn("ventilation_mode", values)
+        self.assertEqual(values["run_state"], "running")
+        self.assertEqual(values["fan_level_1_percentage"], 38)
+        self.assertEqual(values["operating_time"], duration(13, 171, 18, 56))
 
-    def test_unknown_layout_rejected(self):
+    def test_unknown_panel_rejected(self):
         with self.assertRaises(ValueError):
-            NovusXorParser(layout="other")
+            NovusXorParser(panel="other")
 
 
 def tft_coordinator(values=None):
     co = coordinator(values)
-    co._config = {"hardware_profile": "xor_tft"}
+    co._config = {"hardware_profile": "xor", "xor_panel": "tft"}
     return co
 
 
@@ -129,10 +131,21 @@ class XorTftCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             set(_platforms(co)),
             {Platform.SENSOR, Platform.BUTTON, Platform.SELECT, Platform.SWITCH},
         )
-        plain = coordinator()
-        plain._config = {"hardware_profile": "xor"}
-        self.assertFalse(plain.xor_tft)
-        self.assertEqual(set(_platforms(plain)), {Platform.SENSOR, Platform.BUTTON})
+        for config in ({"hardware_profile": "xor"}, {"hardware_profile": "xor", "xor_panel": "led"}):
+            with self.subTest(config=config):
+                plain = coordinator()
+                plain._config = config
+                self.assertFalse(plain.xor_tft)
+                self.assertEqual(
+                    set(_platforms(plain)), {Platform.SENSOR, Platform.BUTTON, Platform.SWITCH}
+                )
+
+    def test_pre_release_profile_key_means_xor_with_tft_panel(self):
+        co = coordinator()
+        co._config = {"hardware_profile": "xor_tft"}
+        self.assertEqual(co.hardware_profile, "xor")
+        self.assertEqual(co.xor_panel, "tft")
+        self.assertTrue(co.read_only)
 
     async def test_writes_raise_before_sending(self):
         co = tft_coordinator({"run_state": "running"})
@@ -155,20 +168,21 @@ class XorTftCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
     def test_per_second_sensors_are_not_created(self):
         keys = {d.key for d in XOR_TFT_SENSORS}
-        for key in ("xor_frames_received", "xor_clock", "xor_last_page", "xor_fan_stage"):
+        for key in ("xor_frames_received", "xor_clock", "xor_last_page", "xor_fan_stage", "xor_operating_mode"):
             self.assertNotIn(key, keys)
 
     def test_per_second_sensors_are_removed_from_registry(self):
         registry = Mock()
         registry.async_get_entity_id.side_effect = lambda domain, _, uid: f"{domain}.{uid}"
         with patch("custom_components.novus300bus.er.async_get", return_value=registry):
-            _remove_xor_tft_noise(Mock())
+            _remove_xor_noise(Mock(), True)
         removed = [c.args[0] for c in registry.async_remove.call_args_list]
         self.assertEqual(removed, [
             "sensor.novus300bus_xor_frames_received",
             "sensor.novus300bus_xor_clock",
             "sensor.novus300bus_xor_last_page",
             "sensor.novus300bus_xor_fan_stage",
+            "sensor.novus300bus_xor_operating_mode",
         ])
 
     def test_select_shows_standby_and_last_level(self):

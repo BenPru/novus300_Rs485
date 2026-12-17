@@ -2,24 +2,23 @@
 
 Date-based versioning: `YEAR.MONTH.DAY`. Deutsch: [CHANGELOG.de.md](CHANGELOG.de.md)
 
-## Unreleased (fork): XOR TFT profile and REAL_COM
+## Unreleased (fork): one XOR profile for LED and TFT panels, REAL_COM
 
 ### Highlights
-- **New hardware profile `xor_tft`** for XOR units with TFT panel (components SWZ.0015/0016, ETA.0017, ST0.0040). It maps the XOR pages onto the regular entities instead of the experimental XOR sensors:
-  - `select.novus300_ventilation_mode` (state): unit `04` page `00` byte 1; 1-3 levels, 4 boost, 5 away/minimum, 6 automatic, 8 standby
+- **One `xor` profile** for all XOR units (Novus up to serial number 14999), with the LED/button panel (issue #10) or the TFT panel. The panel is **detected from the bus** and saved; the integration then reloads once with the matching entities. The pre-release `xor_tft` profile is migrated to `xor` with the TFT panel saved.
+  - Detection signs: fan-slave poll status (`15` LED; `1d`/`19`/`0d`/`09`/`0a`/`08` TFT), fan page `00` (TFT mode in byte 1 is not `03`; LED bytes 13/14 are not `01 01`), a clock mode other than `03`, or the TFT panel's record-00 write request `82 10`. Only "TFT stage 3" and "LED stage 1, supply and extract" look alike; that page is decoded once a sign has arrived. A saved panel is replaced only after 20 contradicting and no supporting signs.
+- **Both panels** now get run state, operating/fan time, level percentages, boost/away minutes and the bypass thresholds (pages `10`, `20`, `f0` and the clock have the same layout).
+- **TFT panel** maps onto the regular entities:
+  - `select.novus300_ventilation_mode` (state): unit `04` page `00` byte 1; 1-3 levels, 4 boost, 5 away/minimum, 6 automatic, 8 standby; the last manual level is the attribute `last_manual_level`
   - `switch.novus300_power` (state, run state): clock bytes 8/9
-  - `sensor.novus300_operating_time` / `fan_operating_time`: address `02` page `f0`
-  - level percentages and boost/away minutes (page `10`) as attributes and options; bypass thresholds (page `20`) as two diagnostic sensors
-  - unit clock and clock drift
-- **Quiet history:** the per-second sensors (XOR frames received, bus clock, last XOR page) are not created in `xor_tft` and are removed from the entity registry; frame counts, clock and clock drift stay in the diagnostics.
-- **No experimental stage sensor:** in `xor_tft` the last manual level (kept by the unit during boost and standby) is the select attribute `last_manual_level`, next to `ventilation_mode` (which also shows standby); the old stage sensor is removed.
-- **Strictly read-only like `xor`:** every write raises before anything is sent; only the power switch is created (no bypass/summer switches, no fan entity). Not available on the bus: temperatures, bypass state, messages.
+- **LED panel** keeps `sensor.novus300_xor_fan_stage` (1-7) and `sensor.novus300_xor_operating_mode`, and gains the power switch (run state). On the LED unit the run flag is 0 while only one fan runs, so it is shown as `unknown`, never `stopped`.
+- **Quiet history:** the per-second sensors (XOR frames received, bus clock, last XOR page) are no longer created for either panel and are removed from the entity registry; frame counts, clock and clock drift stay in the diagnostics.
+- **Strictly read-only:** every write raises before anything is sent. Not available on the bus: temperatures, bypass state, messages.
 - **REAL_COM:** `socket://` connections detect the ZLAN/Waveshare REAL_COM protocol from the first bytes and decode it (`FA 01 01` header, `FA 00` escape, registration packet). Writes are refused on a REAL_COM connection until the converter's handling of `FA` in sent data is verified. Diagnostics gain a `transport` section.
 
 ### Notes
-- All mappings are checked against owner-labelled captures (stage 2-1-2, all 12 panel actions, standby/power-on) and the panel menus.
-- The `xor` profile (issue #10 layout) is unchanged.
-- 107 offline tests pass (HA 2026.2.3).
+- **Every test run replays all local recordings** (`tests/test_recordings.py`): 49 TFT captures and the 15 issue #10 LED recordings. Panel detection is right in every recording with a sign and is never contradicted; framing loses at most 1 % of bytes; modes, stages and counters are plausible; the labelled recordings show their labelled stages and modes. Recordings are not in Git; the tests read `NOVUS_CAPTURES` or `novus_v1_tool/captures` and are skipped without them.
+- 123 offline tests pass (HA 2026.12.2, Python 3.14).
 
 ## 2026.11.30b1 (XOR read-only replacement)
 

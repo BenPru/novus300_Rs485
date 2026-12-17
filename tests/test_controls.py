@@ -824,7 +824,7 @@ class ReadOnlyProfileTest(unittest.IsolatedAsyncioTestCase):
         co._async_send.assert_not_awaited()
         co.hass.async_add_executor_job.assert_not_awaited()
 
-    async def test_xor_start_does_not_restore_crc_values_or_schedule_clock_writes(self):
+    async def test_xor_start_restores_only_its_own_store_and_schedules_no_clock_writes(self):
         with TemporaryDirectory(prefix="novus-xor-test-") as directory:
             hass = HomeAssistant(directory)
             with patch("homeassistant.helpers.frame.report_usage"):
@@ -837,7 +837,8 @@ class ReadOnlyProfileTest(unittest.IsolatedAsyncioTestCase):
             with patch("custom_components.novus300bus.coordinator.threading.Thread") as thread:
                 with patch("custom_components.novus300bus.coordinator.async_track_time_change") as schedule:
                     await co.async_start()
-            co._async_restore_counters.assert_not_awaited()
+            # Both XOR panels keep counters, but in their own store, never the CRC16 one.
+            co._async_restore_counters.assert_awaited_once()
             schedule.assert_not_called()
             thread.return_value.start.assert_called_once()
             self.assertEqual(co._values, {})
@@ -845,8 +846,8 @@ class ReadOnlyProfileTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(co._counter_store.key, "novus300bus.test.counters.xor")
             self.assertIsNone(co.device_info["sw_version"])
             self.assertNotIn("fan", _platforms(co))
-            self.assertNotIn("select", _platforms(co))
-            self.assertNotIn("switch", _platforms(co))
+            self.assertNotIn("select", _platforms(co))  # panel not detected yet
+            self.assertIn("switch", _platforms(co))  # read-only run state
             added = Mock()
             await setup_buttons(hass, SimpleNamespace(data={}, options={}, runtime_data=co), added)
             buttons = added.call_args.args[0]

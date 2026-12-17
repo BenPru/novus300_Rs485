@@ -15,10 +15,15 @@ from homeassistant.helpers.entity import EntityCategory
 from homeassistant.helpers.restore_state import RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .const import XOR_TFT_REMOVED_SENSORS
 from .coordinator import NovusCoordinator
 from .protocol import MESSAGES
-from .xor_protocol import CAPTURE_CONFIRMED_STAGES, FAN_STAGES, OPERATING_MODES
+from .xor_protocol import (
+    CAPTURE_CONFIRMED_STAGES,
+    FAN_STAGES,
+    OPERATING_MODES,
+    PANEL_LED,
+    PANEL_TFT,
+)
 
 
 # message key -> (text, possible cause / action), after the Paul Novus 300 manual
@@ -230,14 +235,9 @@ XOR_SENSORS = (
     ),
 )
 
-# XOR TFT layout: regular counters plus the bypass thresholds from page 20.
-XOR_TFT_SENSORS = (
+# XOR, both panels: regular counters plus the bypass thresholds from page 20.
+XOR_COMMON_SENSORS = (
     *(d for d in SENSORS if d.key in ("operating_time", "fan_operating_time")),
-    *(
-        d
-        for d in XOR_SENSORS
-        if d.key != "xor_operating_mode" and d.key not in XOR_TFT_REMOVED_SENSORS
-    ),
     NovusSensorDescription(
         "xor_bypass_upper_temperature", "Bypass upper threshold",
         SensorDeviceClass.TEMPERATURE,
@@ -251,15 +251,26 @@ XOR_TFT_SENSORS = (
         entity_category=EntityCategory.DIAGNOSTIC,
     ),
 )
+# TFT panel: stage and mode are shown by the mode select.
+XOR_TFT_SENSORS = XOR_COMMON_SENSORS
+# LED panel: the 7-step stage and the air mode have no regular entity.
+XOR_LED_SENSORS = (
+    *(d for d in XOR_SENSORS if d.key in ("xor_fan_stage", "xor_operating_mode")),
+    *XOR_COMMON_SENSORS,
+)
 
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     """Set up Novus sensors."""
     coordinator: NovusCoordinator = entry.runtime_data
-    if coordinator.xor_tft:
+    if not coordinator.read_only:
+        descriptions = SENSORS
+    elif coordinator.xor_panel == PANEL_LED:
+        descriptions = XOR_LED_SENSORS
+    elif coordinator.xor_panel == PANEL_TFT:
         descriptions = XOR_TFT_SENSORS
     else:
-        descriptions = XOR_SENSORS if coordinator.read_only else SENSORS
+        descriptions = XOR_COMMON_SENSORS  # panel not detected yet; reloaded once it is
     async_add_entities(
         [NovusSensor(coordinator, description) for description in descriptions]
     )

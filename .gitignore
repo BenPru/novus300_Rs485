@@ -129,8 +129,8 @@ dmypy.json
 .pyre/
 
 # Novus v1 test tools: local captures and screenshots stay out of Git
-novus_v1_tool/captures/
-novus_v1_tool/screenshots/
+novus_v1_tool/captures
+novus_v1_tool/screenshots
 
 # Local Home Assistant dev instance
 dev-config/

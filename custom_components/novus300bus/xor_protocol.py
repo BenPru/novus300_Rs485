@@ -1,4 +1,10 @@
-"""Passive decoder for the alternative protocol observed in issue #10."""
+"""Passive decoder for the XOR bus of Novus units up to serial number 14999.
+
+One decoder for both panels. The LED/button panel (issue #10) and the TFT panel share the
+framing, the unit pages 10-50, the operating counters and the clock. They differ only in
+where the fan slave's page 00 keeps the mode, so the panel is detected from the bus
+(see `panel_evidence`) and then kept by the integration.
+"""
 
 from collections import Counter, OrderedDict
 from datetime import datetime
@@ -9,8 +15,16 @@ from time import monotonic
 
 from .protocol import NovusValue, VENTILATION_MODES
 
-# Only type/length combinations actually present in the supplied recordings.
+# Only type/length combinations actually present in the recordings.
 FRAME_LENGTHS = {0x00: (10,), 0x01: (0,), 0x02: (2, 3), 0x03: (2,), 0x04: tuple(range(2, 18)), 0x0F: (0,)}  # 04: address + 1-16 bytes
+
+PANEL_LED = "led"
+PANEL_TFT = "tft"
+PANELS = (PANEL_LED, PANEL_TFT)
+# A saved panel is replaced only after this many contradicting and no supporting signs.
+PANEL_SWITCH_EVIDENCE = 20
+
+# LED panel: unit 04 page 00, offsets in the data after the page byte.
 FAN_STAGE_OFFSET = 12
 FAN_STAGES = range(1, 8)
 CAPTURE_CONFIRMED_STAGES = (1, 2, 3, 7)
@@ -22,22 +36,26 @@ OPERATING_MODES = {
     4: "boost",
 }
 
-
-# Layout "tft": XOR unit with TFT panel (SWZ.0015/0016, ETA.0017, ST0.0040), decoded
-# from owner-labelled captures (2026-12). Mode numbers match the CRC16 VENTILATION_MODES,
-# except standby, which is 8 here. Byte offsets count the page byte as byte 0.
+# TFT panel: mode numbers match the CRC16 VENTILATION_MODES, except standby, which is 8 here.
+# Byte offsets below count the page byte as byte 0.
 TFT_MODES = {**{k: v for k, v in VENTILATION_MODES.items() if k}, 8: "standby"}
 TFT_MODE_BYTE = 1  # unit 04 page 00; the clock frame carries the same value in byte 8
 TFT_LAST_STAGE_BYTE = 8  # unit 04 page 00: last manual stage, kept during standby
-TFT_SETTINGS = {  # unit 04 page 10, panel-confirmed
+
+# Both panels: unit 04 page 10 (panel-confirmed on the TFT unit, same layout on the LED unit).
+SETTINGS = {
     1: "fan_level_1_percentage",
     2: "fan_level_2_percentage",
     3: "fan_level_3_percentage",
     10: "boost_duration_minutes",
     11: "away_duration_minutes",
 }
-TFT_BYPASS = {1: "xor_bypass_upper_temperature", 3: "xor_bypass_lower_temperature"}  # page 20
-TFT_COUNTERS = {3: "operating_time", 8: "fan_operating_time"}  # address 02 page f0
+BYPASS = {1: "xor_bypass_upper_temperature", 3: "xor_bypass_lower_temperature"}  # page 20
+COUNTERS = {3: "operating_time", 8: "fan_operating_time"}  # address 02 page f0
+
+# Fan-slave poll reply `04 06 xx`, status byte seen on each unit (all recordings to 17.12.2026).
+FAN_STATUS_LED = {0x15}
+FAN_STATUS_TFT = {0x1D, 0x19, 0x0D, 0x09, 0x0A, 0x08}
 
 
 def _duration_seconds(raw: bytes) -> int:
@@ -47,22 +65,58 @@ def _duration_seconds(raw: bytes) -> int:
     return (((years * 365 + days) * 24 + hour) * 60 + minute) * 60
 
 
-class NovusXorParser:
-    """Validate XOR frames without assigning speculative register meanings."""
+def panel_evidence(frame: bytes) -> tuple[str, str] | None:
+    """Return (panel, reason) if this frame tells the panel type, else None.
 
-    def __init__(self, layout: str = "issue10") -> None:
-        if layout not in ("issue10", "tft"):
-            raise ValueError(f"Unknown XOR layout: {layout}")
-        self._layout = layout
+    Only one combination is ambiguous: fan page 00 with bytes 1/8 = 03 and 13/14 = 01/01
+    (TFT stage 3 and LED stage 1 with supply and extract), and the clock with mode 03.
+    """
+    address, _, kind = frame[:3]
+    payload = frame[3:-1]
+    if kind == 0x04 and address == 0x04 and len(payload) == 17 and payload[0] == 0x00:
+        if payload[TFT_MODE_BYTE] != 0x03:
+            return PANEL_TFT, f"fan page 00 byte 1 = {payload[TFT_MODE_BYTE]:02x}"
+        stage, mode = payload[1 + FAN_STAGE_OFFSET], payload[1 + OPERATING_MODE_OFFSET]
+        if (stage, mode) != (0x01, 0x01):
+            return PANEL_LED, f"fan page 00 bytes 13/14 = {stage:02x}/{mode:02x}"
+    elif kind == 0x00 and address == 0x00 and payload[8] != 0x03:
+        return PANEL_TFT, f"clock mode {payload[8]:02x}"
+    elif kind == 0x02 and address == 0x01:
+        if payload[0] == 0x82:
+            return PANEL_TFT, "panel writes record 00 (time and mode)"
+        if payload[0] & 0x7F == 0x04 and len(payload) == 3:
+            if payload[2] in FAN_STATUS_LED:
+                return PANEL_LED, f"fan status {payload[2]:02x}"
+            if payload[2] in FAN_STATUS_TFT:
+                return PANEL_TFT, f"fan status {payload[2]:02x}"
+    return None
+
+
+class NovusXorParser:
+    """Validate XOR frames and decode the known pages for the detected panel."""
+
+    def __init__(self, panel: str | None = None) -> None:
+        if panel is not None and panel not in PANELS:
+            raise ValueError(f"Unknown XOR panel: {panel}")
+        self._panel = panel
+        self._panel_reason = "saved" if panel else None
+        self._evidence: Counter[str] = Counter()
         self._buffer = bytearray()
         self._lock = Lock()
         self._counts: Counter[str] = Counter()
         self._pages: OrderedDict[str, str] = OrderedDict()
+        self._last_fan_page: bytes | None = None
+        self._last_clock_payload: bytes | None = None
         self._clock: str | None = None
         self._frames = 0
         self._discarded = 0
         self._checksum_errors = 0
         self._last_update = float("-inf")
+
+    @property
+    def panel(self) -> str | None:
+        """Return the detected (or saved) panel type, None while undecided."""
+        return self._panel
 
     @staticmethod
     def _size(data: bytes | bytearray, offset: int) -> int | None:
@@ -85,7 +139,8 @@ class NovusXorParser:
                         del self._buffer[:size]
                         self._frames += 1
                         self._counts[f"{frame[0]:02x}:{frame[2]:02x}"] += 1
-                        values = self._decode(frame)
+                        values = self._detect(frame)
+                        values.update(self._decode(frame))
                         now = monotonic()
                         if values or now - self._last_update >= 1:
                             self._last_update = now
@@ -95,6 +150,27 @@ class NovusXorParser:
                 del self._buffer[0]
                 self._discarded += 1
         return readings
+
+    def _detect(self, frame: bytes) -> dict[str, NovusValue]:
+        """Count panel evidence; decide (or correct a saved panel) and re-decode."""
+        evidence = panel_evidence(frame)
+        if evidence is None:
+            return {}
+        panel, reason = evidence
+        self._evidence[panel] += 1
+        if panel == self._panel:
+            return {}
+        other = self._evidence[self._panel] if self._panel else 0
+        if self._panel is not None and (other or self._evidence[panel] < PANEL_SWITCH_EVIDENCE):
+            return {}
+        self._panel, self._panel_reason = panel, reason
+        values: dict[str, NovusValue] = {"xor_panel": panel}
+        # Pages seen before the decision are decoded again for the now known panel.
+        if self._last_fan_page is not None:
+            values.update(self._decode_fan_page(self._last_fan_page))
+        if self._last_clock_payload is not None:
+            values.update(self._decode_run_state(self._last_clock_payload))
+        return values
 
     def _decode(self, frame: bytes) -> dict[str, NovusValue]:
         address, _, kind = frame[:3]
@@ -111,21 +187,10 @@ class NovusXorParser:
             values: dict[str, NovusValue] = {}
             if old != value:
                 values.update({"xor_last_page": key, "xor_last_page_data": value})
-            if self._layout == "tft":
-                values.update(self._decode_tft_page(address, payload))
-                return values
-            if address == 0x04 and payload[0] == 0x00:
-                stage = payload[1 + FAN_STAGE_OFFSET]
-                mode = payload[1 + OPERATING_MODE_OFFSET]
-                values.update({
-                    "xor_fan_stage": stage if stage in FAN_STAGES else "unknown",
-                    "xor_fan_stage_raw": stage,
-                    "xor_operating_mode": OPERATING_MODES.get(mode, "unknown"),
-                    "xor_operating_mode_raw": mode,
-                })
+            values.update(self._decode_page(address, payload))
             return values
-        elif kind == 0x00 and address == 0:
-            # BCD layout inferred from the dated captures, not yet panel-confirmed.
+        if kind == 0x00 and address == 0:
+            # BCD time; bytes 8/9 are mode and run flag.
             bcd = [payload[index] for index in (1, 2, 3, 5, 6, 7)]
             if any(value & 0x0F > 9 or value >> 4 > 9 for value in bcd):
                 return {}
@@ -136,75 +201,91 @@ class NovusXorParser:
                 clock = datetime(2000 + year, month, day, hour, minute, second).isoformat()
             except ValueError:
                 return {}
+            self._last_clock_payload = payload
             if clock != self._clock:
                 self._clock = clock
-                if self._layout == "tft":
-                    return {"xor_clock": clock, "clock": clock, **self._decode_tft_clock(payload)}
-                return {"xor_clock": clock}
+                return {"xor_clock": clock, "clock": clock, **self._decode_run_state(payload)}
         return {}
 
-    @staticmethod
-    def _decode_tft_clock(payload: bytes) -> dict[str, NovusValue]:
-        """Clock bytes 8/9: mode and run flag (0 while stopped or starting)."""
+    def _decode_run_state(self, payload: bytes) -> dict[str, NovusValue]:
+        """Clock bytes 8/9: mode and run flag (0 while stopped or starting).
+
+        On the LED unit byte 8 is always 03 and only "running" has been recorded.
+        """
         mode, running = payload[8], payload[9]
         if running == 1:
             state = "running"
-        elif running == 0:
+        elif running == 0 and self._panel == PANEL_TFT:
             state = "stopped" if mode == 8 else "starting"
         else:
             state = "unknown"
         return {"run_state": state, "run_state_raw": running}
 
-    @staticmethod
-    def _decode_tft_page(address: int, payload: bytes) -> dict[str, NovusValue]:
-        """Map the TFT unit's pages onto the keys the CRC16 entities use."""
+    def _decode_page(self, address: int, payload: bytes) -> dict[str, NovusValue]:
+        """Decode the pages both panels share; page 00 depends on the panel."""
         page = payload[0]
         values: dict[str, NovusValue] = {}
         if address == 0x04 and page == 0x00:
-            mode = payload[TFT_MODE_BYTE]
-            values["ventilation_mode"] = TFT_MODES.get(mode, "unknown")
-            values["ventilation_mode_raw"] = mode
-            stage = payload[TFT_LAST_STAGE_BYTE]
-            values["xor_fan_stage"] = stage if stage in (1, 2, 3) else "unknown"
-            values["xor_fan_stage_raw"] = stage
+            self._last_fan_page = payload
+            values.update(self._decode_fan_page(payload))
         elif address == 0x04 and page == 0x10:
-            values.update({key: payload[offset] for offset, key in TFT_SETTINGS.items()})
+            values.update({key: payload[offset] for offset, key in SETTINGS.items()})
         elif address == 0x04 and page == 0x20:
-            for offset, key in TFT_BYPASS.items():
+            for offset, key in BYPASS.items():
                 raw = int.from_bytes(payload[offset : offset + 2], "little", signed=True)
                 values[key] = raw / 10
         elif address == 0x02 and page == 0xF0:
-            for offset, key in TFT_COUNTERS.items():
+            for offset, key in COUNTERS.items():
                 values[key] = _duration_seconds(payload[offset : offset + 5])
             values["xor_counter_tail"] = payload[13:17].hex(" ")
         return values
+
+    def _decode_fan_page(self, payload: bytes) -> dict[str, NovusValue]:
+        """Fan slave page 00: TFT mode bytes 1/8, LED stage/air mode bytes 13/14."""
+        if self._panel == PANEL_TFT:
+            mode = payload[TFT_MODE_BYTE]
+            stage = payload[TFT_LAST_STAGE_BYTE]
+            return {
+                "ventilation_mode": TFT_MODES.get(mode, "unknown"),
+                "ventilation_mode_raw": mode,
+                "xor_fan_stage": stage if stage in (1, 2, 3) else "unknown",
+                "xor_fan_stage_raw": stage,
+            }
+        if self._panel == PANEL_LED:
+            stage = payload[1 + FAN_STAGE_OFFSET]
+            mode = payload[1 + OPERATING_MODE_OFFSET]
+            return {
+                "xor_fan_stage": stage if stage in FAN_STAGES else "unknown",
+                "xor_fan_stage_raw": stage,
+                "xor_operating_mode": OPERATING_MODES.get(mode, "unknown"),
+                "xor_operating_mode_raw": mode,
+            }
+        return {}  # panel not known yet: decoded again once it is
 
     def diagnostics(self) -> dict:
         """Return a consistent, bounded snapshot while the reader is active."""
         with self._lock:
             return {
                 "framing": "[address][payload length][type][payload][XOR]; XOR(all bytes)=fe",
-                "layout": self._layout,
+                "panel": self._panel,
+                "panel_reason": self._panel_reason,
+                "panel_evidence": dict(self._evidence),
                 "valid_frames": self._frames,
                 "discarded_bytes": self._discarded,
                 "checksum_errors": self._checksum_errors,
                 "buffered_bytes": len(self._buffer),
                 "frames_by_address_type": dict(self._counts),
                 "pages": dict(self._pages),
-                "clock_interpretation": "Experimental BCD layout; confirm against the panel",
                 "fan_stage_interpretation": {
-                    "source": "04:00, zero-based data offset 12 (page byte excluded)",
-                    "meaning": "Selected LED stage, not measured speed or boost status",
-                    "supported_range": [1, 7],
-                    "capture_confirmed": list(CAPTURE_CONFIRMED_STAGES),
-                    "inferred": [stage for stage in FAN_STAGES if stage not in CAPTURE_CONFIRMED_STAGES],
-                    "stage_7_context": "Captured during boost; manual stage 7 is owner-confirmed",
+                    "source": "LED: 04:00, zero-based data offset 12; TFT: 04:00 byte 8 (last stage)",
+                    "meaning": "Selected stage, not measured speed or boost status",
+                    "led_supported_range": [1, 7],
+                    "led_capture_confirmed": list(CAPTURE_CONFIRMED_STAGES),
+                    "led_inferred": [s for s in FAN_STAGES if s not in CAPTURE_CONFIRMED_STAGES],
                     "other_values": "Unknown; raw byte retained",
                 },
                 "operating_mode_interpretation": {
-                    "source": "04:00, zero-based data offset 13 (page byte excluded)",
-                    "meaning": "Panel mode, not measured airflow; stage 7 alone does not imply boost",
-                    "capture_confirmed": dict(OPERATING_MODES),
-                    "other_values": "Unknown; raw byte retained",
+                    "led": {"source": "04:00, zero-based data offset 13", "values": dict(OPERATING_MODES)},
+                    "tft": {"source": "04:00 byte 1 (= clock byte 8)", "values": dict(TFT_MODES)},
                 },
             }

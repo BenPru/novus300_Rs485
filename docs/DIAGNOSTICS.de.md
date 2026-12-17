@@ -38,10 +38,13 @@ aus den Mitschnitten in Ticket #10. Die Auswahl bezeichnet bestätigte
 
 - **CRC16 - Referenzanlage (TFT ETA0036E29A):** bisheriges Verhalten einschließlich
   konfigurierter Schreibfunktionen; Standard für bestehende Einträge.
-- **XOR - Variante aus Ticket #10 (HW/FW unbekannt, Beta nur lesend):** keine
-  Bus-Schreibzugriffe, tägliche Uhrzeitsynchronisation, Registerabfragen,
+- **XOR - Novus bis Serien-Nr. 14999, LED- oder TFT-Bedienteil:** rein lesend:
+  keine Bus-Schreibzugriffe, tägliche Uhrzeitsynchronisation, Registerabfragen,
   Lüfter-/Select-/Switch-Steuerung oder optionale Tinkerforge-Ausgabe.
-  Auch direkte Schreib-Serviceaufrufe werden zurückgewiesen.
+  Auch direkte Schreib-Serviceaufrufe werden zurückgewiesen. Das Bedienteil wird
+  innerhalb von Sekunden am Bus erkannt und gespeichert (Diagnose:
+  `protocol.panel`, `panel_reason`, `panel_evidence`); die Integration lädt
+  danach einmal mit den Entitäten für dieses Bedienteil neu.
 
 Angezeigt werden **Gewählte Lüfterstufe (experimentell)**,
 `sensor.novus300_xor_fan_stage`, Telegrammzähler, zuletzt geänderte Rohdatenseite

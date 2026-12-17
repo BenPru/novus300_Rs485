@@ -28,7 +28,7 @@ class XorProtocolTest(unittest.TestCase):
         stream = stage_1 + request + bad + stage_2 + stage_1
         for size in (1, 7, len(stream)):
             with self.subTest(size=size):
-                parser = NovusXorParser()
+                parser = NovusXorParser(panel="led")
                 stages = [
                     reading["xor_fan_stage"]
                     for offset in range(0, len(stream), size)
@@ -38,7 +38,7 @@ class XorProtocolTest(unittest.TestCase):
                 self.assertEqual(stages, [1, 2, 1])
 
     def test_all_seven_stages_and_unmapped_values_replace_previous_stage(self):
-        parser = NovusXorParser()
+        parser = NovusXorParser(panel="led")
         for stage in (1, 2, 3, 4, 5, 6, 7, 0, 8, 255, 1):
             payload = bytearray(17)
             payload[13] = stage
@@ -49,8 +49,8 @@ class XorProtocolTest(unittest.TestCase):
                 stage if 1 <= stage <= 7 else "unknown",
             )
         diagnostics = parser.diagnostics()["fan_stage_interpretation"]
-        self.assertEqual(diagnostics["capture_confirmed"], [1, 2, 3, 7])
-        self.assertEqual(diagnostics["inferred"], [4, 5, 6])
+        self.assertEqual(diagnostics["led_capture_confirmed"], [1, 2, 3, 7])
+        self.assertEqual(diagnostics["led_inferred"], [4, 5, 6])
         self.assertFalse(any(
             "xor_fan_stage" in reading
             for reading in parser.feed(frame(4, 4, b"\x10" + bytes(16)))
@@ -66,7 +66,7 @@ class XorProtocolTest(unittest.TestCase):
         stream = normal + request + bad + boost + normal + extract + normal + supply + normal
         for size in (1, 7, len(stream)):
             with self.subTest(size=size):
-                parser = NovusXorParser()
+                parser = NovusXorParser(panel="led")
                 modes = [
                     reading["xor_operating_mode"]
                     for offset in range(0, len(stream), size)
@@ -79,7 +79,7 @@ class XorProtocolTest(unittest.TestCase):
                 ])
 
     def test_unknown_modes_replace_prior_mode_and_stage_seven_is_not_boost(self):
-        parser = NovusXorParser()
+        parser = NovusXorParser(panel="led")
         payload = bytearray(17)
         payload[13] = 7
         for mode in (4, 0, 5, 255, 1):
@@ -101,7 +101,7 @@ class XorProtocolTest(unittest.TestCase):
         stream = HEARTBEAT + CLOCK + PAGE + PAGE
         for size in (1, 2, 3, 7, len(stream)):
             with self.subTest(size=size):
-                parser = NovusXorParser()
+                parser = NovusXorParser(panel="led")
                 readings = []
                 for offset in range(0, len(stream), size):
                     readings.extend(parser.feed(stream[offset : offset + size]))
@@ -116,7 +116,7 @@ class XorProtocolTest(unittest.TestCase):
                 self.assertEqual(NovusFrameParser(dynamic_bus_addresses=True).feed(stream), [])
 
     def test_checksum_noise_false_header_and_incomplete_tail_are_bounded(self):
-        parser = NovusXorParser()
+        parser = NovusXorParser(panel="led")
         bad = PAGE[:-1] + bytes((PAGE[-1] ^ 1,))
         parser.feed(b"\xff\xff\xff" + bad + HEARTBEAT + CLOCK + PAGE[:8])
         diagnostics = parser.diagnostics()
@@ -131,7 +131,7 @@ class XorProtocolTest(unittest.TestCase):
         self.assertEqual(parser.diagnostics()["valid_frames"], 4)
 
     def test_partial_payload_may_contain_a_complete_short_frame(self):
-        parser = NovusXorParser()
+        parser = NovusXorParser(panel="led")
         packet = frame(4, 4, b"\x10" + HEARTBEAT + bytes(12))
         parser.feed(packet[:10])
         self.assertEqual(parser.diagnostics()["valid_frames"], 0)
@@ -144,16 +144,16 @@ class XorProtocolTest(unittest.TestCase):
             bytes.fromhex("0031592000231a260301"),
             bytes.fromhex("00315920003102260301"),
         ):
-            readings = NovusXorParser().feed(frame(0, 0, payload))
+            readings = NovusXorParser(panel="led").feed(frame(0, 0, payload))
             self.assertFalse(any("xor_clock" in reading for reading in readings))
-        parser = NovusXorParser()
+        parser = NovusXorParser(panel="led")
         for page in range(100):
             parser.feed(frame(4, 4, bytes((page,)) + bytes(16)))
         self.assertEqual(len(parser.diagnostics()["pages"]), 64)
         self.assertNotIn("04:00", parser.diagnostics()["pages"])
 
     def test_heartbeat_only_stream_updates_count_at_most_once_per_second(self):
-        parser = NovusXorParser()
+        parser = NovusXorParser(panel="led")
         with patch("custom_components.novus300bus.xor_protocol.monotonic", return_value=0):
             self.assertEqual(len(parser.feed(HEARTBEAT * 100)), 1)
         with patch("custom_components.novus300bus.xor_protocol.monotonic", return_value=1):

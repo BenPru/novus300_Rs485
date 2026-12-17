@@ -37,9 +37,12 @@ profiles**, not established hardware/firmware generations:
 
 - **CRC16 - reference installation (TFT ETA0036E29A):** existing integration
   behaviour, including configured write features. Default for existing entries.
-- **XOR - issue #10 variant (HW/FW unknown, read-only beta):** no serial writes,
-  scheduled time synchronization, parameter requests, fan/select/switch controls
-  or optional Tinkerforge output. Even direct write service calls are rejected.
+- **XOR - Novus up to serial no. 14999, LED or TFT panel:** strictly read-only:
+  no serial writes, scheduled time synchronization, parameter requests,
+  fan/select/switch controls or optional Tinkerforge output. Even direct write
+  service calls are rejected. The panel is detected from the bus within seconds
+  and saved (diagnostics: `protocol.panel`, `panel_reason`, `panel_evidence`);
+  the integration then reloads once with the entities for that panel.
 
 The beta exposes **Selected fan stage (experimental)**,
 `sensor.novus300_xor_fan_stage`, a validated-frame counter, the last changed raw data page

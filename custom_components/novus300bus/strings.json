@@ -3,8 +3,7 @@
     "hardware_profile": {
       "options": {
         "crc16": "CRC16 - reference installation (TFT ETA0036E29A)",
-        "xor": "XOR - issue #10 variant (HW/FW unknown, read-only beta)",
-        "xor_tft": "XOR - TFT panel unit (SWZ.0015/16, ETA.0017; read-only)"
+        "xor": "XOR - Novus up to serial no. 14999, LED or TFT panel (detected automatically; read-only)"
       }
     }
   },

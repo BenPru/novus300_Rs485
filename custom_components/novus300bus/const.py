@@ -7,17 +7,25 @@ DOMAIN: Final = "novus300bus"
 CONF_HARDWARE_PROFILE: Final = "hardware_profile"
 PROFILE_CRC16: Final = "crc16"
 PROFILE_XOR: Final = "xor"
-# XOR unit with TFT panel: mode in 04:00 byte 1, settings/counters decoded (read-only).
-PROFILE_XOR_TFT: Final = "xor_tft"
-XOR_PROFILES: Final = (PROFILE_XOR, PROFILE_XOR_TFT)
-HARDWARE_PROFILES: Final = (PROFILE_CRC16, PROFILE_XOR, PROFILE_XOR_TFT)
-# XOR beta sensors the TFT profile does not create (and removes from the registry):
-# the per-second ones stay in diagnostics, the stage is an attribute of the mode select.
-XOR_TFT_REMOVED_SENSORS: Final = (
+# XOR bus (Novus up to serial number 14999), LED or TFT panel, detected from the bus.
+XOR_PROFILES: Final = (PROFILE_XOR,)
+HARDWARE_PROFILES: Final = (PROFILE_CRC16, PROFILE_XOR)
+# Pre-release profile key of the TFT layout, migrated to "xor" with the TFT panel saved.
+LEGACY_PROFILE_XOR_TFT: Final = "xor_tft"
+# Detected XOR panel ("led" or "tft"), saved in the entry data.
+CONF_XOR_PANEL: Final = "xor_panel"
+# XOR beta sensors that are not created (and are removed from the registry): the
+# per-second ones stay in diagnostics; on the TFT panel the stage and mode are shown
+# by the mode select instead.
+XOR_REMOVED_SENSORS: Final = (
     "xor_frames_received",
     "xor_clock",
     "xor_last_page",
+)
+XOR_TFT_REMOVED_SENSORS: Final = (
+    *XOR_REMOVED_SENSORS,
     "xor_fan_stage",
+    "xor_operating_mode",
 )
 DEFAULT_HARDWARE_PROFILE: Final = PROFILE_CRC16
 

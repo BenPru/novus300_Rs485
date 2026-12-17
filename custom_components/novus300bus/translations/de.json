@@ -3,8 +3,7 @@
     "hardware_profile": {
       "options": {
         "crc16": "CRC16 - Referenzanlage (TFT ETA0036E29A)",
-        "xor": "XOR - Variante aus Ticket #10 (HW/FW unbekannt, Beta nur lesend)",
-        "xor_tft": "XOR - Gerät mit TFT-Bedienteil (SWZ.0015/16, ETA.0017; nur lesend)"
+        "xor": "XOR - Novus bis Serien-Nr. 14999, LED- oder TFT-Bedienteil (automatisch erkannt; nur lesend)"
       }
     }
   },

@@ -2,24 +2,23 @@
 
 Versionierung als Datum: `JAHR.MONAT.TAG`. English: [CHANGELOG.md](CHANGELOG.md)
 
-## Unveröffentlicht (Fork): XOR-TFT-Profil und REAL_COM
+## Unveröffentlicht (Fork): ein XOR-Profil für LED- und TFT-Bedienteil, REAL_COM
 
 ### Highlights
-- **Neues Hardwareprofil `xor_tft`** für XOR-Anlagen mit TFT-Bedienteil (Komponenten SWZ.0015/0016, ETA.0017, ST0.0040). Es bildet die XOR-Seiten auf die regulären Entitäten ab statt auf die experimentellen XOR-Sensoren:
-  - `select.novus300_ventilation_mode` (Zustand): Gerät `04` Seite `00` Byte 1; 1-3 Stufen, 4 Stoßlüftung, 5 Abwesend/Minimum, 6 Automatik, 8 Standby
+- **Ein Profil `xor`** für alle XOR-Anlagen (Novus bis Serien-Nr. 14999), mit LED-Tastenpanel (Ticket #10) oder TFT-Bedienteil. Das Bedienteil wird **am Bus erkannt** und gespeichert; die Integration lädt danach einmal mit den passenden Entitäten neu. Das Vorab-Profil `xor_tft` wird zu `xor` mit gespeichertem TFT-Bedienteil migriert.
+  - Erkennungsmerkmale: Abfrageantwort des Lüfterslaves (`15` LED; `1d`/`19`/`0d`/`09`/`0a`/`08` TFT), Lüfterseite `00` (TFT-Modus in Byte 1 ungleich `03`; LED-Bytes 13/14 ungleich `01 01`), ein Uhr-Modus ungleich `03` oder die Schreibanfrage `82 10` des TFT-Bedienteils für Datensatz 00. Nur „TFT Stufe 3“ und „LED Stufe 1, Zu- und Abluft“ sehen gleich aus; diese Seite wird dekodiert, sobald ein Merkmal eingetroffen ist. Ein gespeichertes Bedienteil wird erst nach 20 widersprechenden und keinem bestätigenden Merkmal ersetzt.
+- **Beide Bedienteile** erhalten jetzt Betriebszustand, Gesamt-/Lüfterbetriebszeit, Stufenprozente, Stoß-/Abwesend-Minuten und die Bypass-Schwellen (Seiten `10`, `20`, `f0` und die Uhr sind gleich aufgebaut).
+- **TFT-Bedienteil** auf die regulären Entitäten abgebildet:
+  - `select.novus300_ventilation_mode` (Zustand): Gerät `04` Seite `00` Byte 1; 1-3 Stufen, 4 Stoßlüftung, 5 Abwesend/Minimum, 6 Automatik, 8 Standby; die letzte manuelle Stufe ist das Attribut `last_manual_level`
   - `switch.novus300_power` (Zustand, Betriebszustand): Uhr-Bytes 8/9
-  - `sensor.novus300_operating_time` / `fan_operating_time`: Adresse `02` Seite `f0`
-  - Stufenprozente und Stoß-/Abwesend-Minuten (Seite `10`) als Attribute und Optionen; Bypass-Schwellen (Seite `20`) als zwei Diagnosesensoren
-  - Uhrzeit der Anlage und Uhrabweichung
-- **Ruhiger Verlauf:** die sekündlich wechselnden Sensoren (empfangene XOR-Telegramme, Busuhr, letzte XOR-Datenseite) werden in `xor_tft` nicht angelegt und aus der Entitätsregistrierung entfernt; Telegrammzähler, Uhrzeit und Uhrabweichung bleiben in der Diagnose.
-- **Kein experimenteller Stufensensor:** in `xor_tft` ist die letzte manuelle Stufe (die die Anlage bei Stoßlüftung und Standby behält) das Select-Attribut `last_manual_level`, neben `ventilation_mode` (zeigt auch Standby); der alte Stufensensor wird entfernt.
-- **Wie `xor` rein lesend:** jeder Schreibversuch bricht ab, bevor etwas gesendet wird; nur der Betriebsschalter wird angelegt (keine Bypass-/Sommerschalter, keine Lüfter-Entität). Nicht auf dem Bus vorhanden: Temperaturen, Bypass-Zustand, Meldungen.
+- **LED-Bedienteil** behält `sensor.novus300_xor_fan_stage` (1-7) und `sensor.novus300_xor_operating_mode` und erhält den Betriebsschalter (Betriebszustand). Am LED-Gerät ist das Laufkennzeichen 0, solange nur ein Lüfter läuft; es wird daher als `unknown` angezeigt, nie als `stopped`.
+- **Ruhige Historie:** die sekündlichen Sensoren (empfangene XOR-Telegramme, Busuhr, letzte XOR-Seite) werden für beide Bedienteile nicht mehr angelegt und aus dem Entitätsregister entfernt; Telegrammzähler, Uhr und Uhrabweichung bleiben in der Diagnose.
+- **Rein lesend:** jeder Schreibversuch bricht ab, bevor etwas gesendet wird. Nicht auf dem Bus vorhanden: Temperaturen, Bypass-Zustand, Meldungen.
 - **REAL_COM:** `socket://`-Verbindungen erkennen das ZLAN/Waveshare-REAL_COM-Protokoll an den ersten Bytes und dekodieren es (`FA 01 01`-Kopf, `FA 00`-Escape, Anmeldepaket). Schreiben über eine REAL_COM-Verbindung wird abgelehnt, bis geklärt ist, wie der Konverter `FA` in gesendeten Daten behandelt. Die Diagnose enthält einen Abschnitt `transport`.
 
 ### Hinweise
-- Alle Zuordnungen sind mit beschrifteten Mitschnitten des Besitzers (Stufe 2-1-2, alle 12 Bedienteil-Aktionen, Standby/Einschalten) und den Bedienteil-Menüs geprüft.
-- Das Profil `xor` (Layout aus Ticket #10) bleibt unverändert.
-- 107 Offline-Tests bestehen (HA 2026.2.3).
+- **Jeder Testlauf spielt alle lokalen Mitschnitte ab** (`tests/test_recordings.py`): 49 TFT-Mitschnitte und die 15 LED-Mitschnitte aus Ticket #10. Die Bedienteil-Erkennung stimmt in jedem Mitschnitt mit Merkmal und wird nie widersprochen; die Telegrammzerlegung verliert höchstens 1 % der Bytes; Modi, Stufen und Zähler sind plausibel; beschriftete Mitschnitte zeigen ihre beschrifteten Stufen und Modi. Die Mitschnitte liegen nicht in Git; die Tests lesen `NOVUS_CAPTURES` oder `novus_v1_tool/captures` und werden ohne sie übersprungen.
+- 123 Offline-Tests bestehen (HA 2026.12.2, Python 3.14).
 
 ## 2026.11.30b1 (rein lesender XOR-Ersatz)
 

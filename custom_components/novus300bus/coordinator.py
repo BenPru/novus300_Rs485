@@ -8,6 +8,7 @@ import logging
 import threading
 from collections import deque
 from datetime import datetime, timedelta
+from collections.abc import Callable
 from typing import Any
 
 import serial
@@ -21,9 +22,11 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_HARDWARE_PROFILE,
+    CONF_XOR_PANEL,
     DEFAULT_HARDWARE_PROFILE,
     HARDWARE_PROFILES,
-    PROFILE_XOR_TFT,
+    LEGACY_PROFILE_XOR_TFT,
+    PROFILE_XOR,
     XOR_PROFILES,
     CONF_AWAY_DURATION_MINUTES,
     CONF_BAUDRATE,
@@ -52,7 +55,7 @@ from .const import (
     FAN_IMBALANCE_KEYS,
 )
 from .capture import PassiveRecording
-from .xor_protocol import NovusXorParser
+from .xor_protocol import PANEL_TFT, PANELS, TFT_MODES, NovusXorParser
 from .protocol import (
     MODE_REQUEST_VALUES,
     NovusFrameParser,
@@ -132,7 +135,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         if self.hardware_profile not in HARDWARE_PROFILES:
             raise HomeAssistantError(f"Unknown Novus hardware profile: {self.hardware_profile}")
         self._parser = NovusXorParser(
-            layout="tft" if self.hardware_profile == PROFILE_XOR_TFT else "issue10"
+            panel=self.xor_panel
         ) if self.read_only else NovusFrameParser(
             dynamic_bus_addresses=config.get(
                 CONF_DYNAMIC_BUS_ADDRESSES, DEFAULT_DYNAMIC_BUS_ADDRESSES
@@ -156,11 +159,24 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         self.raw_log: deque[tuple[str, str]] = deque(maxlen=3000)
         self.passive_recording = PassiveRecording()
         self.data = {}
+        # Called with the panel type when the XOR parser detects a different one than saved.
+        self.on_xor_panel_detected: Callable[[str], None] | None = None
 
     @property
     def hardware_profile(self) -> str:
         """Return the explicitly selected protocol, defaulting existing entries to CRC16."""
-        return self._config.get(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE)
+        profile = self._config.get(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE)
+        return PROFILE_XOR if profile == LEGACY_PROFILE_XOR_TFT else profile
+
+    @property
+    def xor_panel(self) -> str | None:
+        """Return the saved XOR panel type ("led"/"tft"), None until detected."""
+        if not self.read_only:
+            return None
+        if self._config.get(CONF_HARDWARE_PROFILE) == LEGACY_PROFILE_XOR_TFT:
+            return PANEL_TFT
+        panel = self._config.get(CONF_XOR_PANEL)
+        return panel if panel in PANELS else None
 
     @property
     def read_only(self) -> bool:
@@ -169,8 +185,8 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     @property
     def xor_tft(self) -> bool:
-        """Return whether XOR values are mapped onto the regular entities."""
-        return self.hardware_profile == PROFILE_XOR_TFT
+        """Return whether XOR values are mapped onto the regular entities (TFT panel)."""
+        return self.xor_panel == PANEL_TFT
 
     @property
     def device_info(self) -> dict:
@@ -203,8 +219,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
 
     async def async_start(self) -> None:
         """Start the serial reader thread."""
-        if not self.read_only or self.xor_tft:
-            await self._async_restore_counters()
+        await self._async_restore_counters()
         self._thread = threading.Thread(
             target=self._read_serial,
             name="novus300bus-reader",
@@ -235,9 +250,8 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         if counters:
             raw_mode = counters.get("ventilation_mode_raw")
             if isinstance(raw_mode, int):
-                counters["ventilation_mode"] = VENTILATION_MODES.get(
-                    raw_mode, "unknown"
-                )
+                modes = TFT_MODES if self.read_only else VENTILATION_MODES
+                counters["ventilation_mode"] = modes.get(raw_mode, "unknown")
             self._values.update(counters)
             self.async_set_updated_data(dict(self._values))
 
@@ -797,6 +811,9 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         if "message" in readings and readings["message"] != self._values.get("message"):
             self._record_message(str(readings["message"]))
         self._record_status_events(readings)
+        panel = readings.get("xor_panel")
+        if panel is not None and panel != self.xor_panel and self.on_xor_panel_detected:
+            self.on_xor_panel_detected(str(panel))
         self._values.update(readings)
         if "param_1b" in readings:
             self._plant_word_received.set()
