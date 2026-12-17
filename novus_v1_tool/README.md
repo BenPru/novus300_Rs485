@@ -34,6 +34,19 @@ python3 novus_join03.py --replay tick_ewt.log             # offline analysis
 python3 novus_keepalive.py 192.168.178.15 4196 --send     # keep-alive for 07 (dry run without --send)
 ```
 
+### Keep-alive as a service on a Raspberry Pi
+
+Needs only Python 3.8+ (standard library). Copy the folder, then on the Pi:
+
+```bash
+scp -r novus_keepalive.py novus_join03.py deploy commander@pi1:novus_v1_tool/   # from the Mac (mkdir novus_v1_tool on the Pi first)
+sh ~/novus_v1_tool/deploy/install_keepalive.sh          # dry run
+journalctl -u novus-keepalive -f                        # after 10 s: "frames received, ... polls to 07"
+sh ~/novus_v1_tool/deploy/install_keepalive.sh --send   # then for real
+```
+
+Only one keep-alive may run: stop the one on the Mac first.
+
 ## Safety rules (learned the hard way)
 
 - Nothing is sent without `--send` (CLI) or the Send switch (GUI). Dry runs and replays are always safe.
