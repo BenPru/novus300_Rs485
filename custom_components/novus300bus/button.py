@@ -22,7 +22,10 @@ async def async_setup_entry(hass, entry, async_add_entities) -> None:
     buttons = [NovusPassiveRecordingButton(entry.runtime_data)]
     if entry.runtime_data.read_only and entry.runtime_data.xor_write_enabled:
         # XOR with write access via EWT-Klappe: boost is a mode write (record 00 byte 9).
-        buttons.append(NovusBoostButton(hass, entry.runtime_data, config))
+        buttons.extend([
+            NovusBoostButton(hass, entry.runtime_data, config),
+            NovusEwtUntickButton(entry.runtime_data),
+        ])
     if not entry.runtime_data.read_only:
         buttons.extend([
             NovusBoostButton(hass, entry.runtime_data, config),
@@ -123,6 +126,26 @@ class NovusBoostButton(CoordinatorEntity[NovusCoordinator], ButtonEntity):
         restore_mode, self._restore_mode = self._restore_mode, None
         if restore_mode and self._coordinator.data.get("ventilation_mode") == "boost":
             await self._coordinator.async_set_ventilation_mode(restore_mode)
+
+
+class NovusEwtUntickButton(ButtonEntity):
+    """XOR: unregister address 07 by unticking EWT-Klappe from 07."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "ewt_untick"
+    _attr_unique_id = "novus300bus_ewt_untick"
+    _attr_icon = "mdi:link-variant-off"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: NovusCoordinator) -> None:
+        """Initialize the untick button."""
+        self.entity_id = "button.novus300_ewt_untick"
+        self._coordinator = coordinator
+        self._attr_device_info = {"identifiers": {("novus300bus", "novus300")}}
+
+    async def async_press(self) -> None:
+        """Untick EWT-Klappe; the master stops polling 07 without a fault."""
+        await self._coordinator.async_untick_ewt()
 
 
 class NovusFilterResetButton(ButtonEntity):

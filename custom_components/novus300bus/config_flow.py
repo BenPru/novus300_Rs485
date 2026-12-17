@@ -427,14 +427,6 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
                     return self._save({CONF_XOR_WRITE: True})
                 errors["base"] = "xor_write_blocked"
                 status = " ".join(problems)
-            elif not wanted and enabled:
-                try:
-                    await coordinator.async_leave_xor()
-                except HomeAssistantError as err:
-                    errors["base"] = "xor_leave_failed"
-                    status = str(err)
-                else:
-                    return self._save({CONF_XOR_WRITE: False})
             else:
                 return self._save({CONF_XOR_WRITE: wanted})
         return self.async_show_form(

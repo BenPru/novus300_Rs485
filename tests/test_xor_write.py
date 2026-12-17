@@ -222,7 +222,8 @@ def clock_frame(fault=0):
     return build(0x00, 0x00, bytes((fault, 0x00, 0x20, 0x23, 0x00, 0x14, 0x12, 0x26, 0x01, 0x01)))
 
 
-class LeaveTest(unittest.IsolatedAsyncioTestCase):
+class UntickTest(unittest.IsolatedAsyncioTestCase):
+    """Unregistering 07 (untick EWT-Klappe) is its own action, not part of switching off."""
     def setUp(self):
         self.bus = Bus()
         self.addCleanup(self.bus.stop)
@@ -238,22 +239,29 @@ class LeaveTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(data[0].hex(" ")[:29], "01 11 04 a0 00 32 00 dc 00 05")
             self.bus.send(build(0x02, 0x04, b"\xa0\x00" + RECORD_A0[1:]), 0.05)  # copy to the panel
 
-        task = asyncio.create_task(self.bus.co.async_leave_xor())
+        task = asyncio.create_task(self.bus.co.async_untick_ewt())
         await asyncio.sleep(0.01)
         await master()
-        self.assertTrue(await task)
+        await task
 
-    async def test_without_record_a0_it_just_stops_answering(self):
+    async def test_untick_needs_record_a0(self):
         self.bus.join()
         before = len(self.bus.port.writes)
-        with self.assertLogs("custom_components.novus300bus", "WARNING") as logs:
-            self.assertFalse(await self.bus.co.async_leave_xor())
-        self.assertIn("fault 097", logs.output[0])
+        with self.assertRaisesRegex(HomeAssistantError, "untick EWT-Klappe at the panel"):
+            await self.bus.co.async_untick_ewt()
         self.assertEqual(len(self.bus.port.writes), before)  # no write queued
 
-    async def test_nothing_to_leave_when_07_is_not_polled(self):
-        self.assertFalse(await self.bus.co.async_leave_xor())
+    async def test_untick_needs_07_to_be_answered(self):
+        with self.assertRaisesRegex(HomeAssistantError, "nothing to unregister"):
+            await self.bus.co.async_untick_ewt()
         self.assertEqual(self.bus.port.writes, [])
+
+    async def test_button_presses_untick(self):
+        from custom_components.novus300bus.button import NovusEwtUntickButton
+
+        co = Mock(async_untick_ewt=AsyncMock())
+        await NovusEwtUntickButton(co).async_press()
+        co.async_untick_ewt.assert_awaited_once()
 
 
 class EnableCheckTest(unittest.TestCase):
@@ -286,7 +294,7 @@ class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
         co._config = {"hardware_profile": "xor", "xor_panel": panel}
         co.xor_write_problems = Mock(return_value=[])
         co.xor_write_status = Mock(return_value="Ready to enable.")
-        co.async_leave_xor = AsyncMock()
+        co.async_untick_ewt = AsyncMock()
         entry = SimpleNamespace(
             options={"hardware_profile": "xor", **({"xor_write": True} if enabled else {})},
             data={"xor_panel": panel}, runtime_data=co,
@@ -322,18 +330,11 @@ class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("fault 097", form["description_placeholders"]["status"])
         flow._save.assert_not_called()
 
-    async def test_disable_unticks_first(self):
+    async def test_disable_just_returns_to_read_only(self):
         flow, co = self.flow(enabled=True)
         await flow.async_step_xor_write({"xor_write": False})
-        co.async_leave_xor.assert_awaited_once()
+        co.async_untick_ewt.assert_not_awaited()
         flow._save.assert_called_once_with({"xor_write": False})
-
-    async def test_disable_stays_on_when_untick_fails(self):
-        flow, co = self.flow(enabled=True)
-        co.async_leave_xor.side_effect = HomeAssistantError("no grant after 40 requests")
-        form = await flow.async_step_xor_write({"xor_write": False})
-        self.assertEqual(form["errors"], {"base": "xor_leave_failed"})
-        flow._save.assert_not_called()
 
 
 class EntityWriteTest(unittest.IsolatedAsyncioTestCase):
@@ -402,7 +403,7 @@ class EntityWriteTest(unittest.IsolatedAsyncioTestCase):
     async def test_boost_button_only_with_write_access(self):
         from custom_components.novus300bus.button import async_setup_entry as setup_buttons
 
-        for write, names in ((True, ["NovusPassiveRecordingButton", "NovusBoostButton"]),
+        for write, names in ((True, ["NovusPassiveRecordingButton", "NovusBoostButton", "NovusEwtUntickButton"]),
                              (False, ["NovusPassiveRecordingButton"])):
             co = coordinator()
             co._config = {"hardware_profile": "xor", "xor_panel": "tft", "xor_write": write}

@@ -481,32 +481,31 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             raise HomeAssistantError(str(err)) from err
         await self._async_xor_job(record, data, byte)
 
-    async def async_leave_xor(self) -> bool:
-        """Leave 07; return whether EWT-Klappe was unticked.
+    async def async_untick_ewt(self) -> None:
+        """Unregister 07: untick EWT-Klappe from 07 (as tested), the master drops 07, no fault.
 
-        With record a0 known, untick it from 07 (as tested): the master drops 07, no
-        fault follows. Without it (the master sends a0 only when 07 joins or the panel
-        changes it), just stop answering: a keep-alive takes 07 over within about 5 s;
-        without one the unit shows fault 097 until EWT-Klappe is unticked at the panel.
+        Writes the full record a0 as the master sent it, with byte 1 = 00. The master
+        sends record a0 to 07 only when 07 joins (or the panel changes it), so after a
+        restart it may be unknown: then untick at the panel.
         """
         with self._responder_lock:
             joined = self._responder is not None and self._responder.joined
         if not joined:
-            return False  # 07 is not polled: nothing to leave
+            raise HomeAssistantError(
+                "Home Assistant does not answer at 07 (EWT-Klappe not ticked, or write "
+                "access off): nothing to unregister"
+            )
         self._xor_write_guard()
         if self._record_a0 is None:
-            LOGGER.warning(
-                "Stopping to answer at 07 without unticking EWT-Klappe (record a0 not seen "
-                "since start): without a keep-alive the Novus shows fault 097; untick "
-                "EWT-Klappe at the panel to clear it"
+            raise HomeAssistantError(
+                "The EWT-Klappe setting (record a0) was not seen since the start; "
+                "untick EWT-Klappe at the panel instead"
             )
-            return False
         try:
             data = untick_record(self._record_a0)
         except ValueError as err:
             raise HomeAssistantError(str(err)) from err
         await self._async_xor_job(EWT_RECORD, data, None)
-        return True
 
     async def _async_xor_job(self, record: int, data: bytes, byte: int | None) -> None:
         """Queue one write at the responder, wait for the grant, then for the panel copy."""

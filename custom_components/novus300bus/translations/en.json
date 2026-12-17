@@ -197,7 +197,7 @@
       },
       "xor_write": {
         "title": "Write access via EWT-Klappe (beta)",
-        "description": "Home Assistant answers the Novus bus as the EWT-Klappe (address 07) and can then write, e.g. switch the mode. Only with the TFT panel.\n\n1. Enable this and save.\n2. At the panel, tick EWT-Klappe in Setup. Home Assistant answers within a few seconds.\n\n**Important:** if Home Assistant is away for more than about 10 seconds (restart, update, crash), the Novus shows fault 097 and stops polling its fan modules. Clear it by unticking EWT-Klappe at the panel (at once), or by switching the unit off at the mains for 30 seconds. With EWT-Klappe ticked, the unit also does not start after a power cut until address 07 answers.\n\nTo avoid both, run the optional keep-alive (`novus_keepalive.py`) on a device that is always on (NAS, Raspberry Pi). It answers 07 only while Home Assistant does not.\n\nSwitching this off unticks EWT-Klappe for you if Home Assistant has seen its setting since the last start; otherwise Home Assistant just stops answering (the keep-alive takes over, or untick EWT-Klappe at the panel).\n\nStatus: {status}",
+        "description": "Home Assistant answers the Novus bus as the EWT-Klappe (address 07) and can then write, e.g. switch the mode. Only with the TFT panel.\n\n1. Enable this and save.\n2. At the panel, tick EWT-Klappe in Setup. Home Assistant answers within a few seconds.\n\n**Important:** if Home Assistant is away for more than about 10 seconds (restart, update, crash), the Novus shows fault 097 and stops polling its fan modules. Clear it by unticking EWT-Klappe at the panel (at once), or by switching the unit off at the mains for 30 seconds. With EWT-Klappe ticked, the unit also does not start after a power cut until address 07 answers.\n\nTo avoid both, run the optional keep-alive (`novus_keepalive.py`) on a device that is always on (NAS, Raspberry Pi). It answers 07 only while Home Assistant does not.\n\nSwitching this off returns to read-only: Home Assistant stops answering at 07, and EWT-Klappe stays ticked (the keep-alive takes over, or untick EWT-Klappe at the panel). To unregister 07 instead, press \"Unregister EWT-Klappe (07)\" first: Home Assistant unticks it, and the unit shows no fault.\n\nStatus: {status}",
         "data": {
           "xor_write": "Write via EWT-Klappe"
         }
@@ -214,8 +214,7 @@
       "invalid_number": "Enter a value with one decimal within the allowed range (hysteresis in steps of 0.5).",
       "invalid_imbalance": "Enter a percentage from -50 to 50 in steps of 0.5.",
       "configuration_unknown": "The unit configuration has not been received. Open the bypass page on the panel first.",
-      "xor_write_blocked": "Writing cannot be enabled now; see the status below.",
-      "xor_leave_failed": "Could not untick EWT-Klappe; untick it at the panel, then switch this off."
+      "xor_write_blocked": "Writing cannot be enabled now; see the status below."
     }
   },
   "entity": {
@@ -322,6 +321,9 @@
       },
       "filter_reset": {
         "name": "Reset filter run time"
+      },
+      "ewt_untick": {
+        "name": "Unregister EWT-Klappe (07)"
       },
       "request_dump": {
         "name": "Request all values"

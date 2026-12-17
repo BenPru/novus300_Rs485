@@ -197,7 +197,7 @@
       },
       "xor_write": {
         "title": "Schreibzugang über EWT-Klappe (Beta)",
-        "description": "Home Assistant antwortet am Novus-Bus als EWT-Klappe (Adresse 07) und kann dann schreiben, z. B. den Modus umschalten. Nur mit TFT-Bedienteil.\n\n1. Hier einschalten und speichern.\n2. Am Bedienteil unter Setup die EWT-Klappe anhaken. Home Assistant antwortet nach wenigen Sekunden.\n\n**Wichtig:** Ist Home Assistant länger als etwa 10 Sekunden weg (Neustart, Update, Absturz), zeigt die Novus Fehler 097 und fragt ihre Lüftermodule nicht mehr ab. Beheben: EWT-Klappe am Bedienteil abhaken (sofort) oder die Anlage 30 Sekunden vom Netz trennen. Mit angehakter EWT-Klappe startet die Anlage nach einem Stromausfall außerdem erst, wenn Adresse 07 antwortet.\n\nBeides vermeidet der optionale Keep-alive (`novus_keepalive.py`) auf einem Gerät, das immer läuft (NAS, Raspberry Pi). Er antwortet an 07 nur, solange Home Assistant es nicht tut.\n\nBeim Ausschalten wird die EWT-Klappe für Sie abgehakt, wenn Home Assistant ihre Einstellung seit dem letzten Start gesehen hat; sonst hört Home Assistant nur auf zu antworten (der Keep-alive übernimmt, oder EWT-Klappe am Bedienteil abhaken).\n\nStatus: {status}",
+        "description": "Home Assistant antwortet am Novus-Bus als EWT-Klappe (Adresse 07) und kann dann schreiben, z. B. den Modus umschalten. Nur mit TFT-Bedienteil.\n\n1. Hier einschalten und speichern.\n2. Am Bedienteil unter Setup die EWT-Klappe anhaken. Home Assistant antwortet nach wenigen Sekunden.\n\n**Wichtig:** Ist Home Assistant länger als etwa 10 Sekunden weg (Neustart, Update, Absturz), zeigt die Novus Fehler 097 und fragt ihre Lüftermodule nicht mehr ab. Beheben: EWT-Klappe am Bedienteil abhaken (sofort) oder die Anlage 30 Sekunden vom Netz trennen. Mit angehakter EWT-Klappe startet die Anlage nach einem Stromausfall außerdem erst, wenn Adresse 07 antwortet.\n\nBeides vermeidet der optionale Keep-alive (`novus_keepalive.py`) auf einem Gerät, das immer läuft (NAS, Raspberry Pi). Er antwortet an 07 nur, solange Home Assistant es nicht tut.\n\nAusschalten kehrt zu nur lesen zurück: Home Assistant antwortet nicht mehr an 07, die EWT-Klappe bleibt angehakt (der Keep-alive übernimmt, oder EWT-Klappe am Bedienteil abhaken). Um 07 stattdessen abzumelden, vorher \"EWT-Klappe (07) abmelden\" drücken: Home Assistant hakt sie ab, die Anlage zeigt keinen Fehler.\n\nStatus: {status}",
         "data": {
           "xor_write": "Über EWT-Klappe schreiben"
         }
@@ -214,8 +214,7 @@
       "invalid_number": "Wert mit einer Nachkommastelle im zulässigen Bereich eingeben (Hysterese in 0,5-Schritten).",
       "invalid_imbalance": "Prozentwert von -50 bis 50 in 0,5er-Schritten eingeben.",
       "configuration_unknown": "Die Anlagenkonfiguration wurde noch nicht empfangen. Zuerst am Bedienteil die Bypass-Seite öffnen.",
-      "xor_write_blocked": "Schreiben lässt sich gerade nicht einschalten; siehe Status unten.",
-      "xor_leave_failed": "EWT-Klappe konnte nicht abgehakt werden; am Bedienteil abhaken, dann hier ausschalten."
+      "xor_write_blocked": "Schreiben lässt sich gerade nicht einschalten; siehe Status unten."
     }
   },
   "entity": {
@@ -322,6 +321,9 @@
       },
       "filter_reset": {
         "name": "Filterlaufzeit zurücksetzen"
+      },
+      "ewt_untick": {
+        "name": "EWT-Klappe (07) abmelden"
       },
       "request_dump": {
         "name": "Alle Werte neu anfordern"
