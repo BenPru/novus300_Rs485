@@ -298,7 +298,7 @@ def main_page() -> None:
         ui.label("Mode (as 07, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
-            one_byte = ui.checkbox("one-byte write: record 00 byte 9 := mode (modes 1-6)", value=True)
+            one_byte = ui.checkbox("one-byte write: record 00 byte 9 := mode (modes 1-6 and 8)", value=True)
             only00 = ui.checkbox("record 00 byte only (tested 17.12.); untick to add record 20 byte 1", value=True)
             also_fan = ui.checkbox("full records: also record 20 (switch fans at once; not for 0/8)", value=True)
             ui.button("Set mode ...", on_click=lambda: confirm_mode()).props("color=red")
@@ -524,7 +524,7 @@ def main_page() -> None:
             ui.notify("No clock broadcast seen yet", type="negative")
             return
         mode = mode_sel.value
-        if one_byte.value and 1 <= mode <= 6:
+        if one_byte.value and mode != 0:  # 0 (on): only at power-on, 07 is not polled in standby
             confirm_mode_byte(s, mode)
             return
         data = mode_record(s.clock_payload, mode)
@@ -566,7 +566,7 @@ def main_page() -> None:
         switches at once). 17.12.2026: record 20 byte 1 alone switched the fans but not the master/panel."""
         val = bytes((mode,))
         steps = [(0x60, 0x08, "record 00 byte 9 (mode)"), (0x80, 0x20, "record 20 byte 1 (fan slave mode)")]
-        if only00.value:
+        if only00.value or mode == 8:  # standby: the master runs the stop itself, never record 20
             steps = steps[:1]
         with ui.dialog() as dlg, ui.card():
             ui.label(f"Set mode {mode} = {MODES[mode]} ({'record 00 byte only' if len(steps) == 1 else 'two one-byte writes'})").classes("font-bold")
