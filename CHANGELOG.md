@@ -18,9 +18,12 @@ Date-based versioning: `YEAR.MONTH.DAY`. Deutsch: [CHANGELOG.de.md](CHANGELOG.de
 - **Strictly read-only:** every write raises before anything is sent. Not available on the bus: temperatures, bypass state, messages.
 - **REAL_COM:** `socket://` connections detect the ZLAN/Waveshare REAL_COM protocol from the first bytes and decode it (`FA 01 01` header, `FA 00` escape, registration packet). Writes are refused on a REAL_COM connection until the converter's handling of `FA` in sent data is verified. Diagnostics gain a `transport` section.
 
+- **Groundwork for writing (not active yet):** `xor_responder.py` is the EWT-Klappe at `07` as a state machine without I/O, ported from the tested GUI (`novus_bus.Session`). It answers polls (`07 01 00`) and acks pages to `07`, never answers the power-on scan, another address or anything before the master has shown that EWT-Klappe is ticked (a page to `07` or three polls outside the scan; a mains cycle needs a new join), and carries one write at a time: request flag `0x80 | ((page >> 1) & 0x78) | 07`, grant, data frame (full record or 1-15 bytes), repeated for up to 8 s while another client (the keep-alive handing back) answers first. Nothing is wired into Home Assistant yet.
+
 ### Notes
 - **Every test run replays all local recordings** (`tests/test_recordings.py`): 49 TFT captures and the 15 issue #10 LED recordings. Panel detection is right in every recording with a sign and is never contradicted; framing loses at most 1 % of bytes; modes, stages and counters are plausible; the filter time counts down and agrees with the days byte; the labelled recordings show their labelled stages, modes and filter values. Recordings are not in Git; the tests read `NOVUS_CAPTURES` or `novus_v1_tool/captures` and are skipped without them.
-- 139 offline tests pass (HA 2026.12.2, Python 3.14).
+- The responder is tested against a simulated master, alone and next to the deployed keep-alive (a write gets through within 8 s while the keep-alive still answers first, at its 5 s probe), and dry-run over every GUI recording: it never answers a scan poll or another address, stays silent where EWT-Klappe was not ticked, and the 37 grants the master gave our GUI at `07` answer its requests (36 sent; the one power-on wake on the first poll after the scan is out of scope).
+- 158 offline tests pass (HA 2026.12.2, Python 3.14).
 
 ## 2026.11.30b1 (XOR read-only replacement)
 

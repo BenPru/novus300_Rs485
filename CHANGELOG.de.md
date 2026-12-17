@@ -18,9 +18,12 @@ Versionierung als Datum: `JAHR.MONAT.TAG`. English: [CHANGELOG.md](CHANGELOG.md)
 - **Rein lesend:** jeder Schreibversuch bricht ab, bevor etwas gesendet wird. Nicht auf dem Bus vorhanden: Temperaturen, Bypass-Zustand, Meldungen.
 - **REAL_COM:** `socket://`-Verbindungen erkennen das ZLAN/Waveshare-REAL_COM-Protokoll an den ersten Bytes und dekodieren es (`FA 01 01`-Kopf, `FA 00`-Escape, Anmeldepaket). Schreiben über eine REAL_COM-Verbindung wird abgelehnt, bis geklärt ist, wie der Konverter `FA` in gesendeten Daten behandelt. Die Diagnose enthält einen Abschnitt `transport`.
 
+- **Grundlage für das Schreiben (noch nicht aktiv):** `xor_responder.py` ist die EWT-Klappe an `07` als Zustandsautomat ohne Ein-/Ausgabe, übernommen aus der getesteten GUI (`novus_bus.Session`). Er beantwortet Abfragen (`07 01 00`) und quittiert Seiten an `07`, antwortet nie auf den Einschalt-Scan, eine andere Adresse oder bevor der Master gezeigt hat, dass die EWT-Klappe angehakt ist (eine Seite an `07` oder drei Abfragen außerhalb des Scans; nach einem Netz-Aus neu), und trägt einen Schreibauftrag nach dem anderen: Anfrage-Flag `0x80 | ((page >> 1) & 0x78) | 07`, Freigabe, Datentelegramm (ganzer Datensatz oder 1-15 Bytes), bis zu 8 s wiederholt, solange ein anderer Client (der Keep-alive bei der Übergabe) zuerst antwortet. In Home Assistant ist noch nichts davon eingebunden.
+
 ### Hinweise
 - **Jeder Testlauf spielt alle lokalen Mitschnitte ab** (`tests/test_recordings.py`): 49 TFT-Mitschnitte und die 15 LED-Mitschnitte aus Ticket #10. Die Bedienteil-Erkennung stimmt in jedem Mitschnitt mit Merkmal und wird nie widersprochen; die Telegrammzerlegung verliert höchstens 1 % der Bytes; Modi, Stufen und Zähler sind plausibel; die Filterzeit zählt herunter und passt zum Tage-Byte; beschriftete Mitschnitte zeigen ihre beschrifteten Stufen, Modi und Filterwerte. Die Mitschnitte liegen nicht in Git; die Tests lesen `NOVUS_CAPTURES` oder `novus_v1_tool/captures` und werden ohne sie übersprungen.
-- 139 Offline-Tests bestehen (HA 2026.12.2, Python 3.14).
+- Der Responder ist gegen einen simulierten Master getestet, allein und neben dem eingesetzten Keep-alive (ein Schreibauftrag kommt innerhalb von 8 s durch, während der Keep-alive noch zuerst antwortet, bei dessen 5-s-Probe), und im Trockenlauf über alle GUI-Mitschnitte: er antwortet nie auf eine Scan-Abfrage oder eine andere Adresse, bleibt still, wo die EWT-Klappe nicht angehakt war, und die 37 Freigaben, die der Master unserer GUI an `07` gab, beantworten seine Anfragen (36 gesendet; das eine Einschalt-Wecken bei der ersten Abfrage nach dem Scan ist nicht Teil davon).
+- 158 Offline-Tests bestehen (HA 2026.12.2, Python 3.14).
 
 ## 2026.11.30b1 (rein lesender XOR-Ersatz)
 

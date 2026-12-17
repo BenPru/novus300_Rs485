@@ -28,6 +28,7 @@ from custom_components.novus300bus.xor_protocol import (
     TFT_MODES,
     NovusXorParser,
 )
+from custom_components.novus300bus.xor_responder import POLL_REPLY, PAGE_ACK, XorResponder
 
 ROOT = Path(__file__).resolve().parents[1]
 LED_FOLDERS = {"issue10"}
@@ -71,6 +72,58 @@ def chunks(path: Path):
             pos += RECORD.size
             yield raw[pos : pos + size]
             pos += size
+
+
+def timed_frames(path: Path):
+    """Yield (seconds, frame) of a GUI recording (.log: every chunk has its receive time)."""
+    frames: list[bytes] = []
+    parser = NovusXorParser(on_frame=frames.append)
+    transport = TransportDecoder()
+    raw, pos = path.read_bytes(), 0
+    while pos + RECORD.size <= len(raw):
+        t, size = RECORD.unpack_from(raw, pos)
+        pos += RECORD.size
+        parser.feed(transport.feed(raw[pos : pos + size]))
+        pos += size
+        for frame in frames:
+            yield t, frame
+        frames.clear()
+
+
+class ResponderReplay:
+    """Run the 07 responder over a recording (dry run). Just before each grant the master gave
+    our GUI at 07, queue a write of the same record, so the recorded grant answers our request."""
+
+    def __init__(self, path: Path) -> None:
+        items = list(timed_frames(path))
+        grants = {i for i, (_, f) in enumerate(items) if f[0] == 0x07 and f[2] == 0x03}
+        # the last poll to 07 before each grant carries the request
+        inject = {}
+        for g in grants:
+            poll = next((i for i in range(g - 1, -1, -1) if items[i][1][:3] == b"\x07\x00\x01"), None)
+            if poll is not None:
+                inject[poll] = (items[g][1][3] - 0x60) & 0xFF
+        # The power-on scan polls 03, 06, 07 and 12-17 three times each within about a second
+        # (07 before 12-17): a poll to 07 within 1 s of a poll to 03 or 12-17 is a scan poll.
+        others = [t for t, f in items if f[2] == 0x01 and (f[0] == 0x03 or 0x12 <= f[0] <= 0x17)]
+        self.scan_polls = [
+            t for t, f in items
+            if f[:3] == b"\x07\x00\x01" and any(abs(t - o) < 1 for o in others)
+        ]
+        self.responder = XorResponder()
+        self.replies: list[tuple[float, bytes, bytes]] = []
+        self.jobs = []  # (job, injected within 3 s after a power-on scan)
+        for index, (t, frame) in enumerate(items):
+            if index in inject and (self.responder.job is None or self.responder.job.done):
+                job = self.responder.request_write(inject[index], b"\x00", t, byte=1)
+                self.jobs.append((job, any(0 < t - o < 3 for o in others)))
+            self.responder.tick(t)
+            reply = self.responder.feed(frame, t)
+            if reply is not None:
+                self.replies.append((t, frame, reply))
+        self.responder.tick(float("inf"))
+        self.grants = len(grants)
+        self.polls_07 = sum(1 for _, f in items if f[:3] == b"\x07\x00\x01")
 
 
 def expected_panel(path: Path) -> str:
@@ -270,3 +323,62 @@ class RecordingReplayTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless([p for p in recordings() if p.suffix == ".log"], "no timed recordings")
+class ResponderDryRunTest(unittest.TestCase):
+    """The 07 responder over every GUI recording: what would Home Assistant have sent?"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.runs = {p.name: ResponderReplay(p) for p in recordings() if p.suffix == ".log"}
+
+    def test_only_07_is_answered_and_never_a_scan_poll(self):
+        for name, run in self.runs.items():
+            with self.subTest(recording=name):
+                for t, frame, reply in run.replies:
+                    self.assertEqual(frame[0], 0x07)
+                    self.assertNotIn(t, run.scan_polls)
+                    self.assertEqual(reply[0], 0x01)  # every reply goes to the master
+                    if frame[2] == 0x04:
+                        self.assertEqual(reply, PAGE_ACK)
+
+    def test_silent_where_ewt_is_not_ticked(self):
+        # 07 only polled in power-on scans and sent no page (EWT-Klappe not ticked): silent.
+        quiet = [
+            name for name, run in self.runs.items()
+            if run.polls_07 == len(run.scan_polls) and not run.responder.stats["pages"]
+        ]
+        self.assertGreaterEqual(len(quiet), 5)
+        for name in quiet:
+            with self.subTest(recording=name):
+                self.assertEqual(self.runs[name].replies, [])
+                self.assertFalse(self.runs[name].responder.joined)
+
+    def test_answers_where_the_gui_answered(self):
+        for name in ("ack07_0100.log", "gui_20261216-164627.log", "gui_20261217-131203.log"):
+            if run := self.runs.get(name):
+                with self.subTest(recording=name):
+                    self.assertTrue(run.responder.joined)
+                    polls = [r for _, f, r in run.replies if f[2] == 0x01]
+                    self.assertGreater(len(polls), 0.9 * (run.polls_07 - len(run.scan_polls) - 3))
+
+    def test_recorded_grants_answer_our_requests(self):
+        runs = [run for run in self.runs.values() if run.grants]
+        self.assertGreaterEqual(sum(run.grants for run in runs), 30)
+        wake = []
+        for run in runs:
+            for job, after_scan in run.jobs:
+                if after_scan:
+                    # The GUI's power-on wake wrote on the first poll after the scan; the
+                    # responder answers from the third (open decision: wake at power-on).
+                    wake.append(job)
+                    continue
+                with self.subTest(record=f"{job.record:02x}"):
+                    self.assertEqual(job.state, "sent", job.reason)
+                    self.assertEqual(job.frame[:4], bytes((0x01, 0x02, 0x04, job.record)))
+        failed = [job for job in wake if job.state != "sent"]
+        self.assertTrue(all(job.record == 0x00 for job in failed))  # only the wake (record 00)
+        self.assertLessEqual(len(failed), 1)
+        sent = sum(job.state == "sent" for run in runs for job, _ in run.jobs)
+        self.assertGreaterEqual(sent, 35)
