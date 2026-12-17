@@ -194,7 +194,7 @@ class RecordingReplayTest(unittest.TestCase):
             with self.subTest(recording=path.name):
                 result = replay(path)
                 for code in result.faults:
-                    self.assertTrue(code in (0x00, 0x05) or fault_device(code), code)
+                    self.assertTrue(code in (0x00, 0x05) or fault_device(code) in range(2, 8), code)
                 # Our own tools answered 07 in many sessions; the converter never echoed it.
                 self.assertNotIn("07", result.diagnostics["poll_replies_seen"])
                 self.assertNotIn("xor_foreign_07", result.last)

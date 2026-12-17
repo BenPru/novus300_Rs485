@@ -329,7 +329,7 @@
   },
   "issues": {
     "xor_comm_fault": {
-      "title": "Novus communication fault {code}",
+      "title": "Novus bus fault {code}: device {device}",
       "description": "The Novus shows message {code}: it expects device {device} on the bus, but that device does not answer. The master then stops polling the fan modules.\n\nIf it is 097 and you ticked EWT-Klappe for write access: Home Assistant (or the keep-alive) was away for more than about 10 seconds. To clear it, untick EWT-Klappe at the panel (clears at once) or switch the unit off at the mains for 30 seconds. To avoid it, run the optional keep-alive.\n\nThis issue disappears once the unit reports no fault."
     }
   }

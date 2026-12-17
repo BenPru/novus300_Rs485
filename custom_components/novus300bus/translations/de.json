@@ -329,7 +329,7 @@
   },
   "issues": {
     "xor_comm_fault": {
-      "title": "Novus Kommunikationsfehler {code}",
+      "title": "Novus Busfehler {code}: Gerät {device}",
       "description": "Die Novus zeigt Meldung {code}: sie erwartet Gerät {device} am Bus, aber es antwortet nicht. Der Master fragt die Lüftermodule dann nicht mehr ab.\n\nBei 097 mit angehakter EWT-Klappe für den Schreibzugang: Home Assistant (oder der Keep-alive) war länger als etwa 10 Sekunden weg. Zum Beheben die EWT-Klappe am Bedienteil abhaken (behebt es sofort) oder die Anlage 30 Sekunden vom Netz trennen. Vermeiden lässt es sich mit dem optionalen Keep-alive.\n\nDiese Meldung verschwindet, sobald die Anlage keinen Fehler mehr meldet."
     }
   }

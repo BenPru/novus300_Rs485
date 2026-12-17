@@ -68,16 +68,18 @@ FILTER_INTERVAL_BYTE = 12  # page 10
 
 # Fan-slave poll reply `04 06 xx`, status byte seen on each unit (all recordings to 17.12.2026).
 # Clock byte 0 (both units, 16./17.12.2026): 0 = no message, 05 = supply air too cold (frost
-# stop), 0x5a + address = an expected device does not answer (shown as 093..097); the
-# master then stalls and no longer polls the fan modules.
+# stop), 90 + X (0x5a + X) = bus fault: the expected device X does not answer (the panel shows
+# e.g. 097); the master then stalls and no longer polls the fan modules.
 FAULT_DEVICE_BASE = 0x5A
-FAULT_DEVICES = {
-    0x03: ("control_unit_error", "03 (second panel)"),
-    0x04: ("fan_slave_comm_error", "04 (fan slave)"),
-    0x05: ("defroster_comm_error", "05 (defroster)"),
-    0x06: ("heater_comm_error", "06 (Heizregister)"),
-    0x07: ("ghe_flap_comm_error", "07 (EWT-Klappe)"),
+BUS_DEVICE_NAMES = {
+    0x02: "Bedienteil",
+    0x03: "zweites Bedienteil",
+    0x04: "Lüfterslave",
+    0x05: "Defroster",
+    0x06: "Heizregister",
+    0x07: "EWT-Klappe",
 }
+BUS_FAULT_PREFIX = "bus_fault_"
 FAULT_MESSAGES = {0x00: "none", 0x05: "supply_air_too_low"}
 
 # Panel record a0 byte 1 (panel -> master after a grant to 02, master -> panel): accessories
@@ -87,15 +89,29 @@ ACCESSORY_EWT = 0x02
 EWT_ADDRESS = 0x07
 
 
-def fault_device(code: int) -> tuple[str, str] | None:
-    """Return (message key, device) for a communication fault code, else None."""
-    return FAULT_DEVICES.get(code - FAULT_DEVICE_BASE) if code > FAULT_DEVICE_BASE else None
+def fault_device(code: int) -> int | None:
+    """Return the bus address X of a bus fault 90 + X, else None."""
+    address = code - FAULT_DEVICE_BASE
+    return address if 0 < address < 0x20 else None
+
+
+def bus_device(address: int) -> str:
+    """Return "X (name)", or just "X" when the device at that address is not known."""
+    name = BUS_DEVICE_NAMES.get(address)
+    return f"{address} ({name})" if name else str(address)
+
+
+def bus_fault_text(address: int) -> str:
+    """Return the message text of a bus fault, e.g. "Busfehler Gerät 7 (EWT-Klappe)"."""
+    return f"Busfehler Gerät {bus_device(address)}"
 
 
 def fault_message(code: int) -> str:
-    """Return the message key for clock byte 0 (unknown codes: code_<decimal>)."""
-    device = fault_device(code)
-    return device[0] if device else FAULT_MESSAGES.get(code, f"code_{code}")
+    """Return the message key for clock byte 0 (bus_fault_<X>, unknown codes code_<decimal>)."""
+    address = fault_device(code)
+    if address is not None:
+        return f"{BUS_FAULT_PREFIX}{address}"
+    return FAULT_MESSAGES.get(code, f"code_{code}")
 
 
 FAN_STATUS_LED = {0x15}
@@ -394,8 +410,8 @@ class NovusXorParser:
                 "panel_evidence": dict(self._evidence),
                 "fault_code": self._fault,
                 "fault": None if self._fault is None else (
-                    f"{self._fault} ({fault_device(self._fault)[1]} does not answer)"
-                    if fault_device(self._fault) else fault_message(self._fault)
+                    f"{self._fault} = {bus_fault_text(fault_device(self._fault))}"
+                    if fault_device(self._fault) is not None else fault_message(self._fault)
                 ),
                 "ewt_enabled": self._ewt_enabled,
                 "seconds_since_poll": {

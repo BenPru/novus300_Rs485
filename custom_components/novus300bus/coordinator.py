@@ -56,7 +56,7 @@ from .const import (
     FAN_IMBALANCE_KEYS,
 )
 from .capture import PassiveRecording
-from .xor_protocol import PANEL_TFT, PANELS, TFT_MODES, NovusXorParser, fault_device
+from .xor_protocol import PANEL_TFT, PANELS, TFT_MODES, NovusXorParser, bus_device, fault_device
 from .protocol import (
     MODE_REQUEST_VALUES,
     NovusFrameParser,
@@ -621,9 +621,9 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         return f"xor_comm_fault_{self._entry_id}"
 
     def _update_fault_issue(self, code: int) -> None:
-        """Raise a repair issue while an expected device does not answer (093..097)."""
-        device = fault_device(code)
-        if device is None:
+        """Raise a repair issue while bus fault 90 + X is shown (device X does not answer)."""
+        address = fault_device(code)
+        if address is None:
             ir.async_delete_issue(self.hass, DOMAIN, self.fault_issue_id)
             return
         ir.async_create_issue(
@@ -633,7 +633,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             is_fixable=False,
             severity=ir.IssueSeverity.ERROR,
             translation_key="xor_comm_fault",
-            translation_placeholders={"code": f"{code:03d}", "device": device[1]},
+            translation_placeholders={"code": f"{code:03d}", "device": bus_device(address)},
         )
 
     def _record_message(self, message: str) -> None:

@@ -18,11 +18,13 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .coordinator import NovusCoordinator
 from .protocol import MESSAGES
 from .xor_protocol import (
+    BUS_FAULT_PREFIX,
     CAPTURE_CONFIRMED_STAGES,
     FAN_STAGES,
     OPERATING_MODES,
     PANEL_LED,
     PANEL_TFT,
+    bus_fault_text,
 )
 
 
@@ -81,6 +83,26 @@ def describe_status_event(event: dict[str, str], transient: bool = False) -> str
     if event["state"] == "unknown" and event.get("raw"):
         text = f"{text} (Wert {event['raw']})"
     return text
+
+
+def message_text(key: str) -> str:
+    """Return the text of a message key (XOR bus faults: "Busfehler Gerät X (name)")."""
+    if key.startswith(BUS_FAULT_PREFIX):
+        return bus_fault_text(int(key.removeprefix(BUS_FAULT_PREFIX)))
+    return MESSAGE_TEXTS.get(key, f"Meldung {key.removeprefix('code_')}")
+
+
+def message_hint(key: str) -> str:
+    """Return the possible cause / action of a message key."""
+    if key.startswith(BUS_FAULT_PREFIX):
+        hint = "Gerät antwortet nicht am Bus: Verbindung prüfen; Anlage 30 s vom Netz trennen"
+        if key == f"{BUS_FAULT_PREFIX}7":
+            hint += (
+                ". Bei angehakter EWT-Klappe für den Schreibzugang: Home Assistant oder der "
+                "Keep-alive war länger als 10 s weg; EWT-Klappe abhaken behebt es sofort"
+            )
+        return hint
+    return MESSAGE_INFO.get(key, ("", ""))[1]
 
 
 def describe_message(entry: dict[str, str | int]) -> str:
@@ -366,7 +388,7 @@ class NovusSensor(CoordinatorEntity[NovusCoordinator], SensorEntity, RestoreEnti
             transient = self.coordinator.transient_event()
             if transient is not None:
                 return describe_status_event(transient, True)
-            return MESSAGE_TEXTS.get(value, f"Meldung {value.removeprefix('code_')}")
+            return message_text(str(value))
         if self._description.key in (
             "operating_time",
             "fan_operating_time",
@@ -447,7 +469,7 @@ class NovusSensor(CoordinatorEntity[NovusCoordinator], SensorEntity, RestoreEnti
             transient = self.coordinator.transient_event()
             if transient:
                 time = datetime.fromisoformat(transient["time"])
-            hint = MESSAGE_INFO.get(str(self.coordinator.data.get("message")), ("", ""))[1]
+            hint = message_hint(str(self.coordinator.data.get("message")))
             if hint:
                 attributes["hint"] = hint
             if time is not None:
