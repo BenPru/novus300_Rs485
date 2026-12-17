@@ -652,7 +652,20 @@ The fan slave uses one-byte writes to the master after its grant:
   | 43.69 s | master → `04` p00: bytes 1 and 8 `01` → `02` | fan slave switched |
 
   - The master takes record 00 byte 9 as the mode and keeps its time and run state, so the run-state byte is never at risk.
-  - The fan slave got the new mode only after the panel's own write (3.2 s), not directly from our record 20 byte. Record 00 byte 9 alone may therefore be enough; not tested.
+  - The fan slave got the new mode only after the panel's own write (3.2 s), not directly from our record 20 byte.
+- **Record 00 byte 9 alone is enough** (`gui_20261217-124031`, 17.12.2026, mode 2 → 1; user check: display at once, fans followed):
+
+  | Time | Frame | Meaning |
+  |---|---|---|
+  | 161.35 s | `01 03 02 b7 01 00 48` → grant `07 02 03 60 10` | request record 00 |
+  | 161.39 s | `01 02 04 08 01 f0` | record 00 byte 9 := `01` |
+  | 161.43 s | master → `02` page 00: `02 06 0d 0c 03 11 0c 1a 01 01 …` | panel gets mode 1, run 1 (+44 ms) |
+  | 161.58 s | clock **mode 1, run 1** | |
+  | 163.19 s | master → `04` p00 byte 8 `02` → `01` | in the master's 5 s page cycle to the fan slave |
+  | 163.99 s | panel writes record 00 itself (mode 1, run 1) | |
+  | 164.02 s | master → `04` p00 byte 1 `02` → `01` | fan slave switched |
+
+  - One 6-byte frame changes the mode; no record 20 write needed. The fan slave follows within one 5 s page cycle (here 1.8 s + 0.8 s).
 - The LED-unit sequence below (#10) was decoded with the old parser; it may contain short frames to `01` as well.
 
 ### Write handshake: the fan slave can write too (boost expiry)
