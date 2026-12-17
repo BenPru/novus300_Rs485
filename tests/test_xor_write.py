@@ -241,15 +241,18 @@ class LeaveTest(unittest.IsolatedAsyncioTestCase):
         task = asyncio.create_task(self.bus.co.async_leave_xor())
         await asyncio.sleep(0.01)
         await master()
-        await task
+        self.assertTrue(await task)
 
-    async def test_untick_needs_record_a0(self):
+    async def test_without_record_a0_it_just_stops_answering(self):
         self.bus.join()
-        with self.assertRaisesRegex(HomeAssistantError, "Record a0 not seen"):
-            await self.bus.co.async_leave_xor()
+        before = len(self.bus.port.writes)
+        with self.assertLogs("custom_components.novus300bus", "WARNING") as logs:
+            self.assertFalse(await self.bus.co.async_leave_xor())
+        self.assertIn("fault 097", logs.output[0])
+        self.assertEqual(len(self.bus.port.writes), before)  # no write queued
 
     async def test_nothing_to_leave_when_07_is_not_polled(self):
-        await self.bus.co.async_leave_xor()
+        self.assertFalse(await self.bus.co.async_leave_xor())
         self.assertEqual(self.bus.port.writes, [])
 
 
