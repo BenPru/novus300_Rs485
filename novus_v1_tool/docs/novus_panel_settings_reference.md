@@ -278,6 +278,8 @@ Writable records (panel numbering, request page = record):
 | `tick_ewt` | `60` | 96 | Kommunikationsfehler (Heizregister) | `06` |
 | `tick_ewt` | `61` | 97 | Kommunikationsfehler (EWT-Klappe) | `07` |
 
+Other code seen: **`05` = frost protection**, fans stopped because the outside air is near 0 °C (user, 17.12.2026, `gui_20261217-010205`). It was in the first clock frame after connecting (mode 1 run 0) and cleared to `00` at 13.2 s, right after the fan slave wrote its p00 (`84 06 19`, byte 9 `05` → `00` at 15.2 s): fan p00 byte 9 mirrors the fault. Run 1 at 28.1 s.
+
 So **fault code = 0x5a + address** (90 + address, decimal). `00` = no fault. Home Assistant can show it from the clock frame it already reads. `novus_join03.py` logs it as "fault code …" since commit `19ac7cc`.
 
 ### Consequences for writing

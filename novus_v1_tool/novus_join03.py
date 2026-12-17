@@ -118,11 +118,17 @@ assert PAGE_ACK.hex() == "01000ff0"
 FAULT_DEVICES = {0x03: "second panel 03", 0x05: "defroster", 0x06: "Heizregister", 0x07: "EWT-Klappe"}
 
 
+# Fault codes that are not "0x5a + address" (user-confirmed meaning).
+FAULT_CODES = {0x05: "frost protection: fans stopped (outside air near 0 degC)"}
+
+
 def fault_text(code: int) -> str:
     """Clock frame byte 0: 0 = no fault, else 0x5a + address of the device that does not answer
     (seen: 93 = 03, 95 = defroster, 96 = Heizregister 06, 97 = EWT-Klappe 07)."""
     if code == 0:
         return "00 (no fault)"
+    if code in FAULT_CODES:
+        return f"{code:02x} = {code} ({FAULT_CODES[code]})"
     addr = code - 0x5A
     name = FAULT_DEVICES.get(addr, f"address {addr:02x}" if 0 <= addr < 8 else "unknown")
     return f"{code:02x} = {code} (communication fault, missing device: {name})"
