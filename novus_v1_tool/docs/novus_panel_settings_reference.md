@@ -278,7 +278,7 @@ Writable records (panel numbering, request page = record):
 | `tick_ewt` | `60` | 96 | Kommunikationsfehler (Heizregister) | `06` |
 | `tick_ewt` | `61` | 97 | Kommunikationsfehler (EWT-Klappe) | `07` |
 
-Other code seen: **`05` = frost protection**, fans stopped because the outside air is near 0 °C (user, 17.12.2026, `gui_20261217-010205`). It was in the first clock frame after connecting (mode 1 run 0) and cleared to `00` at 13.2 s, right after the fan slave wrote its p00 (`84 06 19`, byte 9 `05` → `00` at 15.2 s): fan p00 byte 9 mirrors the fault. Run 1 at 28.1 s.
+Other code seen: **`05` = "Fehler Zuluft.temp zu niedrig"** (panel text: supply air temperature too low), i.e. frost protection: fans stopped because the outside air is near 0 °C (user, 17.12.2026, `gui_20261217-010205`). It was in the first clock frame after connecting (mode 1 run 0) and cleared to `00` at 13.2 s, right after the fan slave wrote its p00 (`84 06 19`, byte 9 `05` → `00` at 15.2 s): fan p00 byte 9 mirrors the fault. Run 1 at 28.1 s.
 
 Second frost stop in the same log, seen from the start (bus clock 01:09:08):
 

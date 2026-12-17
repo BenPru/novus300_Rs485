@@ -119,7 +119,7 @@ FAULT_DEVICES = {0x03: "second panel 03", 0x05: "defroster", 0x06: "Heizregister
 
 
 # Fault codes that are not "0x5a + address" (user-confirmed meaning).
-FAULT_CODES = {0x05: "frost protection: fans stopped (outside air near 0 degC)"}
+FAULT_CODES = {0x05: "Fehler Zuluft.temp zu niedrig: supply air too cold, fans stopped (frost protection)"}
 
 
 def fault_text(code: int) -> str:
