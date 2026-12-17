@@ -280,6 +280,22 @@ Writable records (panel numbering, request page = record):
 
 Other code seen: **`05` = frost protection**, fans stopped because the outside air is near 0 °C (user, 17.12.2026, `gui_20261217-010205`). It was in the first clock frame after connecting (mode 1 run 0) and cleared to `00` at 13.2 s, right after the fan slave wrote its p00 (`84 06 19`, byte 9 `05` → `00` at 15.2 s): fan p00 byte 9 mirrors the fault. Run 1 at 28.1 s.
 
+Second frost stop in the same log, seen from the start (bus clock 01:09:08):
+
+| Time | Bus |
+|---|---|
+| until 377 s | fan slave replies `04 06 1d` (running), fault `00`, run 1 |
+| 377.147 s | fan slave **requests a write**: `84 06 0a` (status `1d` → `0a`: bit 0x10 "fans running" cleared, bit 0x02 set) |
+| 377.17–377.22 s | grant `04:03 00 10`, fan slave writes its p00 to the panel's record 20 with **byte 9 = `05`** |
+| 377.331 s | clock: **fault `05`, run 0** |
+| 380.19 s | master forwards the record to `04` p00 (byte 9 `05`) |
+
+End of the first stop (13.0–28.1 s): status `0a` → write request `84 06 19` (bit 0x02 cleared), p00 byte 9 `00` → fault `00` at 13.2 s, then a normal restart `09` → `0d` → `1d` and run 1 about 15 s later. The defroster (`05 01 00`) did not change during either stop.
+
+- **Frost protection is decided by the fan slave**, not the master or the defroster. The slave stops the fans and reports it by writing its own p00 with byte 9 = `05`; the master copies byte 9 into the clock's fault byte and sets run 0.
+- Fan-slave status byte (poll reply byte 3) so far: `1d` running, `0a` frost stop, `19` frost over, `09` stopped/standby, `08` start-up, `0d` starting. Bit 0x10 = fans running, bit 0x02 = frost (or fault) active.
+- For Home Assistant: frost protection = fault byte `05` (or fan status bit 0x02), and it is not a communication fault.
+
 So **fault code = 0x5a + address** (90 + address, decimal). `00` = no fault. Home Assistant can show it from the clock frame it already reads. `novus_join03.py` logs it as "fault code …" since commit `19ac7cc`.
 
 ### Consequences for writing
