@@ -626,7 +626,17 @@ The fan slave uses one-byte writes to the master after its grant:
 
 - Until 17.12.2026 `novus_bus`, the GUI and the integration only accepted len `11` for type 04, so these frames were dropped as "discarded bytes" (1368 bytes overnight, 0 after the fix).
 - The grant (`04:03 00 10`) still says 16 bytes: it is the maximum, not the length.
-- Not yet tried from `07`: a one-byte write (e.g. record a0 byte 1, or the mode byte in record 00) would avoid rewriting the whole record. The panel always writes full records.
+- **One-byte writes from `07` work** (`gui_20261217-122217`, 17.12.2026, bypass upper threshold, record 40 byte 1):
+
+  | Time | Frame | Meaning |
+  |---|---|---|
+  | 272.08 s | `01 03 02 d7 01 00 28` | poll reply: request page a0 (= record 40 in 07 numbering) |
+  | 272.11 s | `07 02 03 a0 10 48` → `01 02 04 40 cd 74` | grant, then record 40 byte 1 := `cd` (21.0 → 20.5 °C) |
+  | 272.16 s | master → `02` page 40: `cd 00 82 …` | forwarded to the panel 48 ms later |
+  | 276.55 s | master → `04` page 20: `cd 00 82 …` | forwarded to the fan slave 4.4 s later |
+  | 308.86 s | `01 02 04 40 d2 6b` | restored to `d2` (21.0 °C); panel 48 ms, fan slave 2.6 s later |
+
+  Bytes 2–16 of record 40 stayed as they were; no fault, no missed poll. The master treats a short write from `07` like one from the fan slave, so a setting can be changed without a copy of the record. The panel always writes full records.
 - The LED-unit sequence below (#10) was decoded with the old parser; it may contain short frames to `01` as well.
 
 ### Write handshake: the fan slave can write too (boost expiry)
