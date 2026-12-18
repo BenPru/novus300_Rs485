@@ -8,115 +8,41 @@
 <a id="xor-beta-20261128b2"></a>
 <a id="xor-beta-20261130b1"></a>
 
-## XOR-Beta 2026.11.30b1
+<a id="xor-profile"></a>
 
-**2026.11.28b2 ist zurückgezogen; Release und Tag wurden entfernt.** Nach einem
-Schreibversuch wurde ein Fan-Slave-Kommunikationsfehler gemeldet, der einen
-vollständigen Anlagenneustart erforderte. Der Ersatz entfernt Writer,
-Freigabe und XOR-Steuerungsentitäten vollständig. Ein gespeichertes
-`xor_allow_writes: true` bleibt wirkungslos. Keine weiteren Schreibtests oder
-Fehlerwiederholungen. Stufen-, Betriebsart- und Boost-Rückmeldung bleiben.
-Auch bei bereits deaktivierter b2-Schreibfreigabe auf diese Version wechseln.
+## Novus der ersten Generation (XOR-Bus)
 
-Das Panelfoto passt zu **LEDs 2/3/4/5/7 AN, 1/6 AUS**. Laut beigefügter
-Handbuchtabelle ist das **Kommunikationsfehler des Fan-Slaves / fehlende
-BUS-Kommunikation**, nicht das separate Muster inkompatibler BUS-Versionen.
-Das identifiziert den Panelfehler, kein Busregister oder die genaue Ursache.
-Im Anhang steht nur der Handshake-Request, kein Grant oder Stufenblock;
-letztes Empfangsbyte etwa 146 ms nach protokolliertem Senden. Die passive
-Aufnahme ist unvollständig und zeigt den späteren Fehler nicht direkt.
+Anlagen bis Seriennummer 14999 nutzen den Bus mit XOR-Prüfsumme. Was das Profil
+**XOR** liest, die Panelerkennung und der **Schreibzugang über EWT-Klappe (Beta,
+TFT-Panel)** stehen in der
+[README](../README.de.md#novus-der-ersten-generation-xor-bus).
 
-**Noch offen, optional und nur passiv:** 120 Sekunden rund um das **natürliche
-Boost-Ende** bei nächster normaler Nutzung am physischen Panel aufzeichnen.
-Kurz vor erwartetem Ablauf starten, LED-Wechselzeit notieren und vor Download
-mindestens 125 Sekunden warten. Kein vorzeitiges manuelles Beenden, keine
-HA-Befehle, Resets oder weiteren Einlüftertests nötig.
-
-Der separate Zweig `beta/xor-read-only` unterstützt das alternative Protokoll
-aus den Mitschnitten in Ticket #10. Die Auswahl bezeichnet bestätigte
-**Protokollprofile**, keine bereits bekannten Hardware-/Firmwaregenerationen:
-
-- **CRC16 - Referenzanlage (TFT ETA0036E29A):** bisheriges Verhalten einschließlich
-  konfigurierter Schreibfunktionen; Standard für bestehende Einträge.
-- **XOR - Novus bis Serien-Nr. 14999, LED- oder TFT-Bedienteil:** rein lesend:
-  keine Bus-Schreibzugriffe, tägliche Uhrzeitsynchronisation, Registerabfragen,
-  Lüfter-/Select-/Switch-Steuerung oder optionale Tinkerforge-Ausgabe.
-  Auch direkte Schreib-Serviceaufrufe werden zurückgewiesen. Das Bedienteil wird
-  innerhalb von Sekunden am Bus erkannt und gespeichert (Diagnose:
-  `protocol.panel`, `panel_reason`, `panel_evidence`); die Integration lädt
-  danach einmal mit den Entitäten für dieses Bedienteil neu.
-
-Angezeigt werden **Gewählte Lüfterstufe (experimentell)**,
-`sensor.novus300_xor_fan_stage`, Telegrammzähler, zuletzt geänderte Rohdatenseite
-(`Adresse:Seite`, hexadezimal) und eine **experimentelle BCD-Busuhr**. Deren
-Zuordnung ist noch nicht am Panel bestätigt; sie wird nie automatisch gestellt.
-Diagnosen enthalten zusätzlich Adress-/Typzähler und bis zu 64 letzte Rohseiten.
-Die Stufenskala ist **1-7**, nicht die TFT-Moduszuordnung: 4/5/6 bedeuten hier
-**nicht** Stoßlüftung/Abwesend/Automatik. Mitschnitte bestätigen Stufen 1/2/3
-und Stufe 7 während der Stoßlüftung. Der Nutzer bestätigt alle sieben Stufen
-gegen die LEDs; für 4-6 fehlen noch beschriftete Rohaufnahmen. Sensorattribute unterscheiden
-`capture_confirmed`, `inferred` und `unmapped` und enthalten den Rohwert.
-Andere Werte einschließlich 0 erscheinen **unbekannt**, nicht als vermutetes
-Standby. Die gewählte Stufe ist keine gemessene Drehzahl oder Leistung und kein
-Nachweis laufender Lüfter. Stufe 7 allein beweist keine aktive Stoßlüftung.
-Temperaturen, Bypass und Ausstattung
-sind weiterhin nicht zugeordnet.
-Unbekannte Firmware und Ersatzkennungen erscheinen nicht als erkannte XOR-Hardware.
-
-**Neu: Betriebsart (experimentell)**, `sensor.novus300_xor_operating_mode`,
-liest Seite `04:00`, Datenoffset 13 ab null, ohne das Seitenbyte:
-
-| Rohwert | Zustand | Panelmodus |
-|---|---|---|
-| 1 | `supply_extract` | Zu- und Abluft |
-| 2 | `extract_only` | Nur Abluft |
-| 3 | `supply_only` | Nur Zuluft |
-| 4 | `boost` | Stoßlüftung |
-
-Das ist Panel-Modusrückmeldung, kein gemessener Luftstrom oder Lüfterlaufnachweis.
-Während Stoßlüftung wird keine separate Luftart abgeleitet. Unbekannte Rohwerte
-ersetzen den bisherigen Modus durch **unbekannt** und bleiben in Attributen und
-Diagnose erhalten. Das Stufenattribut `boost_status` ist `active`, `inactive`
-oder `unknown`, abhängig vom Modusfeld statt von der Stufennummer.
-Alle sechs manuellen Moduswechsel sind offline reproduziert; das automatische
-Ende der Stoßlüftung wurde noch nicht aufgezeichnet.
-
-**Schreiben bleibt gesperrt, ohne Freigabeschalter.** Der aufgezeichnete Wechsel
-enthält einen Handshake mit einem 16-Byte-Block, keinen isolierten Stufenbefehl.
-Busteilnehmerrollen, sichere Arbitrierung und Erhaltung der anderen Felder
-sind nicht geklärt. Einen alten Block über einen generischen TCP-Konverter
-abzuspielen wäre auch nach Prüfung der Anzeige keine verifizierte Schreibfunktion.
+Die zurückgezogene **2026.11.28b2** antwortete auf die Abfrage des Masters als
+Panel (`02`), während das echte Panel ebenfalls antwortete; die Antworten
+kollidierten, und die Anlage zeigte einen Fan-Slave-Kommunikationsfehler, der
+nur durch Netztrennung verschwand. Schreiben auf XOR antwortet jetzt nur als
+EWT-Klappe (`07`) und ist standardmäßig aus. Ab 2026.11.30b1 wird ohne diese
+Option nie geschrieben.
 
 ### Installieren und Profil wählen
 
-1. Home Assistant und bestehende Integrationsdateien sichern.
-2. **HACS > Paul Novus 300 RS-485 Bus > Dreipunktmenü > Erneut herunterladen**:
-   unter **Andere Version benötigt? / Need a different version?** die Version
-   gegebenenfalls Betaversionen einblenden und **2026.11.30b1** wählen.
-   Das ist die XOR-Beta, nicht CRC16/TFT-Beta 2026.11.26b1.
-   Falls nicht angeboten, die manuelle Variante nutzen.
-3. **Home Assistant**, nicht die Lüftung, neu starten. Unter **Einstellungen >
-   Geräte & Dienste > Paul Novus 300 RS-485 Bus > Konfigurieren >
-   Grundeinstellungen und Anlagenwerte** das **Hardware-/Firmwareprofil XOR**
-   wählen und speichern. Die Auswahl gibt es auch bei **Neu konfigurieren >
-   Schnittstelle: RS-485-Bus** und der Ersteinrichtung. Ein Profilwechsel
-   speichert nur die Auswahl, ignoriert andere Änderungen dieses Formulars
-   und lädt die Integration neu; für weitere Änderungen das Formular neu öffnen.
-4. Bridge-URL sowie **9600, 8N1**, TCP Server und Transfer Protocol None
-   beibehalten. Dynamische Adressen gelten nur für CRC16. Auf einer XOR-Anlage
-   nicht CRC16 wählen, um Steuerungen freizuschalten.
+1. Home Assistant und die vorhandenen Integrationsdateien sichern.
+2. Die Integrationsversion über HACS installieren und **Home Assistant** neu
+   starten, nicht die Lüftungsanlage.
+3. **Einstellungen > Geräte & Dienste > Paul Novus 300 RS-485 Bus >
+   Konfigurieren > Allgemein und Anlageneinstellungen** öffnen und
+   **Hardware-/Firmwareprofil > XOR** wählen. Speichern. Dieselbe Auswahl gibt es
+   unter **Neu konfigurieren > Schnittstelle: RS-485-Bus** und bei der
+   Einrichtung. Ein Profilwechsel speichert nur die Auswahl, ignoriert andere
+   Änderungen im selben Formular und lädt die Integration neu.
+4. **9600, 8N1** verwenden; mit Netzwerkkonverter TCP-Server und Transfer
+   Protocol None (REAL_COM wird erkannt, sperrt aber das Schreiben). Die Option
+   für dynamische Adressen gilt nur für CRC16. Auf einer XOR-Anlage nicht CRC16
+   wählen.
 
-**Manuell:** [Beta-Quellcode-ZIP](https://github.com/BenPru/novus300_Rs485/archive/refs/tags/2026.11.30b1.zip)
-herunterladen. Bisherigen Ordner `/config/custom_components/novus300bus` an einen
-Sicherungsort **außerhalb** von `custom_components` verschieben. Nur
-`custom_components/novus300bus` aus dem ZIP nach `/config/custom_components/`
-entpacken, dann Schritte 3-4 ausführen. Nicht das ganze Repository kopieren oder
-andere Integrationen überschreiben. Den alten Integrationsordner vollständig
-ersetzen, nicht nur Dateien darüberkopieren: b2s `xor_writer.py` darf nicht
-übrig bleiben. Die entfernten Steuerungen dürfen nicht mehr verfügbar sein;
-etwaige Automationen dafür entfernen. Rückkehr durch Neuinstallation von
-**2026.11.21** beziehungsweise Rückspielen des gesicherten Ordners und HA-Neustart;
-bei nötiger Konfigurationswiederherstellung das Backup nutzen.
+Das Panel (LED oder TFT) wird innerhalb von Sekunden erkannt und gespeichert
+(Diagnose: `protocol.panel`, `panel_reason`, `panel_evidence`); die Integration
+lädt dann einmal mit den Entitäten für dieses Panel neu.
 
 ### Aufzeichnen, ohne Befehle zu senden
 

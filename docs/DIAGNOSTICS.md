@@ -6,113 +6,41 @@
 <a id="xor-beta-20261124b1"></a>
 <a id="xor-beta-20261128b1"></a>
 <a id="xor-beta-20261128b2"></a>
+<a id="xor-beta-20261130b1"></a>
 
-## XOR beta 2026.11.30b1
+<a id="xor-profile"></a>
 
-**2026.11.28b2 is withdrawn; its release and tag have been removed.** A write
-attempt was followed by a reported fan-slave communication fault requiring a
-ventilation power cycle. This replacement removes the writer, opt-in and XOR
-control entities entirely. A saved `xor_allow_writes: true` is ignored.
-No further write tests or fault reproduction are requested. Existing stage,
-mode and boost feedback are retained. Update to this version even if b2's
-write option is already disabled.
+## First-generation Novus (XOR bus)
 
-The supplied panel photo matches LEDs **2/3/4/5/7 ON, 1/6 OFF**. The manual
-table identifies this as **Communication error of the fan slave / Lack of
-BUS-communication**, not the separate incompatible-BUS-version pattern.
-This identifies the panel fault, not a decoded bus register or exact cause.
-The attachment logs only the handshake request, no grant or stage block;
-the last received byte is about 146 ms after the logged send. Its passive
-recording is unfinished and does not directly show the later fault.
+Units up to serial number 14999 use the XOR-checksummed bus. What the **XOR**
+profile reads, the panel detection and **write access via EWT-Klappe (beta,
+TFT panel)** are described in the
+[README](../README.md#first-generation-novus-xor-bus).
 
-**Still pending, optional and passive only:** a 120-second recording around
-boost's **natural expiry**, during its next normal use from the physical panel.
-Start shortly before the expected expiry, note the LED change time and wait
-at least 125 seconds before downloading diagnostics. No manual early
-cancellation, HA commands, resets or additional single-fan tests are needed.
-
-The separate `beta/xor-read-only` branch supports the checksum-valid alternative
-protocol found in the issue #10 recordings. The labels identify **protocol
-profiles**, not established hardware/firmware generations:
-
-- **CRC16 - reference installation (TFT ETA0036E29A):** existing integration
-  behaviour, including configured write features. Default for existing entries.
-- **XOR - Novus up to serial no. 14999, LED or TFT panel:** strictly read-only:
-  no serial writes, scheduled time synchronization, parameter requests,
-  fan/select/switch controls or optional Tinkerforge output. Even direct write
-  service calls are rejected. The panel is detected from the bus within seconds
-  and saved (diagnostics: `protocol.panel`, `panel_reason`, `panel_evidence`);
-  the integration then reloads once with the entities for that panel.
-
-The beta exposes **Selected fan stage (experimental)**,
-`sensor.novus300_xor_fan_stage`, a validated-frame counter, the last changed raw data page
-(`address:page`, hexadecimal) and an **experimental BCD bus clock**. Its clock
-interpretation is not panel-confirmed and is never synchronized automatically.
-All observed address/type counts and up to 64 recent raw pages are included in
-diagnostics. The stage scale is **1-7**, not the TFT mode codes: 4/5/6 are
-**not** boost/away/automatic. Captures confirm stages 1/2/3 and stage 7 during
-boost. The owner confirms all seven stages against the LEDs; stages 4-6 still
-lack labelled raw captures.
-The sensor attributes distinguish `capture_confirmed`, `inferred` and `unmapped`
-and retain the raw byte. Other values, including 0, show **unknown**, not an
-assumed standby state. This is the selected stage, not measured RPM, power or
-proof that the fans are running. A displayed 7 alone does not establish boost
-mode. Temperatures, bypass and equipment types remain
-unmapped. Unknown firmware and fallback component identities are not reported
-as detected XOR hardware.
-
-**New: Operating mode (experimental)**, `sensor.novus300_xor_operating_mode`,
-reads page `04:00`, zero-based data offset 13, excluding the page byte:
-
-| Raw value | State | Panel mode |
-|---|---|---|
-| 1 | `supply_extract` | Supply and extract |
-| 2 | `extract_only` | Extract only |
-| 3 | `supply_only` | Supply only |
-| 4 | `boost` | Boost ventilation |
-
-These are panel-mode feedback, not measured airflow or proof of fan operation.
-During boost, no separate airflow direction is inferred. Unknown raw values
-replace the previous mode with **unknown** and remain in the sensor attributes
-and diagnostics. The stage sensor's `boost_status` attribute is `active`,
-`inactive` or `unknown`, based on this mode field rather than the stage number.
-All six manual mode changes in the supplied capture are reproduced offline;
-automatic boost expiry has not yet been captured.
-
-**Writing remains blocked, without an unlock switch.** The observed stage
-change involves a handshake and a 16-byte block, not an isolated stage command.
-Bus roles, safe arbitration and preservation of the other fields are not
-established. Replaying a captured block through a generic TCP converter is not
-a verified write implementation, even after the stage display has been checked.
+The withdrawn **2026.11.28b2** answered the master's poll as the panel (`02`)
+while the real panel answered too; the replies collided and the unit showed a
+fan-slave communication fault, cleared only by a mains reset. Writing on XOR
+now answers only as the EWT-Klappe (`07`) and is off by default. 2026.11.30b1
+and later never write without that option.
 
 ### Install and select the profile
 
 1. Back up Home Assistant and the existing integration files.
-2. Open **HACS > Paul Novus 300 RS-485 Bus > three-dot menu > Redownload**.
-   Enable prereleases if needed; under **Need a different version?**, select
-   **2026.11.30b1**, if listed. This is the XOR beta, not CRC16/TFT beta 2026.11.26b1.
-   If the prerelease is not listed, use the manual alternative below.
-3. Restart **Home Assistant**, not the ventilation unit. Open **Settings >
-   Devices & services > Paul Novus 300 RS-485 Bus > Configure > General and unit
-   settings** and set **Hardware / firmware profile > XOR**. Save.
-   The same selector is in **Reconfigure > Interface: RS-485 bus** and initial
-   setup. A profile change saves only the selection, ignores other edits in that
-   submission and reloads the integration; reopen the form for further edits.
-4. Keep the existing bridge URL and **9600, 8N1**, TCP Server and transparent
-   Transfer Protocol None. The dynamic-address option applies only to CRC16.
-   Do not select CRC16 on the XOR unit to try to enable controls.
+2. Install the integration version through HACS and restart **Home Assistant**,
+   not the ventilation unit.
+3. Open **Settings > Devices & services > Paul Novus 300 RS-485 Bus > Configure
+   > General and unit settings** and set **Hardware / firmware profile > XOR**.
+   Save. The same selector is in **Reconfigure > Interface: RS-485 bus** and
+   initial setup. A profile change saves only the selection, ignores other
+   edits in that submission and reloads the integration.
+4. Use **9600, 8N1**; with a network converter, TCP Server and Transfer
+   Protocol None (REAL_COM is detected but blocks writing). The
+   dynamic-address option applies only to CRC16. Do not select CRC16 on an XOR
+   unit.
 
-**Manual alternative:** download the
-[beta source ZIP](https://github.com/BenPru/novus300_Rs485/archive/refs/tags/2026.11.30b1.zip).
-Move the old `/config/custom_components/novus300bus` folder to a backup location
-**outside** `custom_components`. Extract only
-`custom_components/novus300bus` from the ZIP into `/config/custom_components/`,
-then follow steps 3-4. Do not copy the repository root or overwrite other
-integrations. Replace the whole old integration folder, rather than overlaying
-files: do not leave b2's `xor_writer.py` behind. The removed write controls
-must no longer be available; remove any automations targeting them.
-Roll back by reinstalling stable **2026.11.21** (or the backed-up
-folder) and restarting HA; restore the backup if configuration recovery is needed.
+The panel (LED or TFT) is detected within seconds and saved (diagnostics:
+`protocol.panel`, `panel_reason`, `panel_evidence`); the integration then
+reloads once with the entities for that panel.
 
 ### Record without sending any command
 
