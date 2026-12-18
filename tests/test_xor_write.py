@@ -471,36 +471,39 @@ class SettingsWriteTest(unittest.IsolatedAsyncioTestCase):
             await self.bus.co.async_write_settings({"fan_level_1_imbalance": 51})
         with self.assertRaisesRegex(HomeAssistantError, "whole number"):
             await self.bus.co.async_write_settings({"fan_level_1_imbalance": 2.5})
-        with self.assertRaisesRegex(HomeAssistantError, "record 30 not seen"):
-            await self.bus.co.async_write_settings({"fan_level_1_imbalance": 2})
         self.assertIsNone(self.bus.co._responder.job)
         self.assertEqual(len(self.bus.port.writes), before)
 
-    async def test_imbalance_goes_as_the_full_record_built_at_the_grant(self):
+    async def test_imbalance_goes_as_one_two_byte_write_per_level(self):
         co = self.bus.co
-        co._values.update(fan_level_1_percentage=54, fan_level_2_imbalance=14.0)
-        page = bytes.fromhex("36 37 4a 08 00 0e 00 0e 00 2d 2d 5a 02 64 01 00")
-        self.bus.send(build(0x04, 0x04, b"\x10" + page))  # fan slave page 10 = record 30
-        self.assertEqual(co.unit_values()["fan_level_2_imbalance"], 14.0)
-        # The panel changes boost to 30 while our write waits: the newer panel copy is the base.
-        newer = bytearray(page)
-        newer[9] = 30
-        expected = bytearray(newer)
-        expected[0] = 55
-        expected[5:7] = b"\xfd\xff"  # level 2 imbalance -3 %, int16 LE
+        co._values.update(fan_level_1_percentage=54, fan_level_1_imbalance=8.0,
+                          fan_level_2_imbalance=14.0)
+        record = bytearray.fromhex("36 37 4a 08 00 0e 00 0e 00 2d 2d 5a 02 64 01 00")
 
-        def grant():
-            self.bus.send(build(0x02, 0x04, b"\x30" + bytes(newer)), 0.01)
-            self.grant(0xCF, 0x90, build(0x01, 0x04, b"\x30" + bytes(expected)), 0x30,
-                       bytes(expected))
+        def level_1():
+            record[0] = 55
+            self.grant(0xCF, 0x90, build(0x01, 0x04, b"\x30\x37"), 0x30, bytes(record))
+
+        def imbalance_2():  # +14 -> -3 % in one frame: 01 03 04 35 fd ff
+            record[5:7] = b"\xfd\xff"
+            self.grant(0xCF, 0x90, build(0x01, 0x04, b"\x35\xfd\xff"), 0x30, bytes(record))
 
         await self.drive(co.async_write_settings({
-            "fan_level_1_percentage": 55, "fan_level_2_imbalance": -3.0,
+            "fan_level_1_percentage": 55,
+            "fan_level_1_imbalance": 8.0,  # unchanged: not written
+            "fan_level_2_imbalance": -3.0,
             "fan_level_3_imbalance": None,  # unknown and not entered: not written
-        }), grant)
-        self.assertEqual(co._responder.stats["writes"], 1)
+        }), level_1, imbalance_2)
+        self.assertEqual(co._responder.stats["writes"], 2)
         self.assertEqual((co._values["fan_level_1_percentage"], co._values["fan_level_2_imbalance"]),
                          (55, -3.0))
+
+    def test_imbalance_whitelist(self):
+        from custom_components.novus300bus.xor_responder import check_write
+        self.assertIn("imbalance", check_write(0x30, 6, b"\xce\xff"))  # -50
+        for byte, data in ((6, b"\xcd\xff"), (6, b"\x33\x00"), (6, b"\x03"), (5, b"\x03\x00")):
+            with self.assertRaises(ValueError):
+                check_write(0x30, byte, data)
 
     async def test_filter_reset_is_confirmed_by_the_cleared_counter(self):
         # 17.12.2026: data 01 02 04 23 01; the panel copy has byte 4 = 00 again, days 5a, counter 0

@@ -59,10 +59,14 @@ XOR_WRITES: dict[tuple[int, int], tuple[int, frozenset[int], str]] = {
     (0x20, 4): (1, frozenset({0x01}), "filter reset"),
 }
 # Record 30 bytes 4-5, 6-7, 8-9: fan imbalance of levels 1-3, signed int16 little-endian, whole
-# percent (panel-matched: 8/14/14 % = 08 00 0e 00 0e 00). Written only as the full record 30,
-# built from the newest copy of the record; see settings_record. Not yet live-tested from 07.
+# percent (panel-matched: 8/14/14 % = 08 00 0e 00 0e 00). Written as one two-byte short write per
+# level, so the value never passes through a wrong sign. Not yet live-tested from 07 (length 2).
 SETTINGS_RECORD = 0x30
-IMBALANCE_BYTES = (4, 6, 8)
+IMBALANCE_WRITES = {
+    (0x30, 4): "fan level 1 imbalance %",
+    (0x30, 6): "fan level 2 imbalance %",
+    (0x30, 8): "fan level 3 imbalance %",
+}
 IMBALANCE_RANGE = range(-50, 51)
 # Setting the clock (live test 17.12.2026): the full record 00 with byte 1 = 01, as the panel
 # writes it; see clock_record. The master passes it to the panel unchanged.
@@ -100,31 +104,13 @@ def clock_record(moment, mode: int, run: int) -> bytes:
     )) + bytes(6)
 
 
-def settings_record(current: bytes, changes: dict[int, int]) -> bytes:
-    """Record 30 with `changes` (record byte -> value) applied; raise ValueError otherwise.
-
-    One-byte settings must pass the XOR_WRITES whitelist; an imbalance byte (4, 6, 8) takes
-    -50..50 and is written as int16 LE with the following byte. Every other byte stays as in
-    `current`, the newest copy of record 30 (fan slave page 10 or the master's panel copy).
-    """
-    if len(current) != 16:
-        raise ValueError(f"record 30 has 16 bytes, not {len(current)}")
-    if not all(17 <= current[byte - 1] <= 100 for byte in (1, 2, 3)):
-        raise ValueError(f"record 30 does not look like the fan settings: {current.hex(' ')}")
-    record = bytearray(current)
-    for byte, value in changes.items():
-        if byte in IMBALANCE_BYTES:
-            if isinstance(value, bool) or value not in IMBALANCE_RANGE:
-                raise ValueError(f"fan imbalance {value} not allowed (-50 to 50 %)")
-            record[byte - 1 : byte + 1] = int(value).to_bytes(2, "little", signed=True)
-        else:
-            check_write(SETTINGS_RECORD, byte, bytes((value,)))
-            record[byte - 1] = value
-    return bytes(record)
-
-
 def check_write(record: int, byte: int, data: bytes) -> str:
     """Return what a whitelisted write does; raise ValueError for any other write."""
+    if (record, byte) in IMBALANCE_WRITES:
+        what = IMBALANCE_WRITES[(record, byte)]
+        if len(data) != 2 or int.from_bytes(data, "little", signed=True) not in IMBALANCE_RANGE:
+            raise ValueError(f"value {data.hex(' ')} not allowed for {what} (-50 to 50)")
+        return what
     spec = XOR_WRITES.get((record, byte))
     if spec is None:
         raise ValueError(f"writing record {record:02x} byte {byte} is not supported")

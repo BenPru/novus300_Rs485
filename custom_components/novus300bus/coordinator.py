@@ -64,8 +64,8 @@ from .xor_protocol import (
     bus_device, fault_device,
 )
 from .xor_responder import (
-    CLOCK_RECORD, EWT_RECORD, IMBALANCE_RANGE, SETTINGS_RECORD, XorResponder, build as xor_build,
-    check_write, clock_record, settings_record, untick_record, write_frames,
+    CLOCK_RECORD, EWT_RECORD, SETTINGS_RECORD, XorResponder, build as xor_build, check_write,
+    clock_record, untick_record, write_frames,
 )
 from .protocol import (
     MODE_REQUEST_VALUES,
@@ -162,7 +162,6 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         self._responder_lock = threading.Lock()
         self._xor_write_lock = asyncio.Lock()
         self._panel_records: dict[int, tuple[float, bytes]] = {}  # master -> panel, for readback
-        self._settings_page: tuple[float, bytes] | None = None  # fan slave page 10 = record 30
         self._foreign_07 = False
         self._record_a0: bytes | None = None  # accessories record, as the master has it
         if isinstance(self._parser, NovusXorParser):
@@ -429,8 +428,6 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                     return True
             if kind == 0x04 and dest == 0x02 and len(frame) == 21:
                 self._panel_records[frame[3]] = (now, frame[4:-1])
-            if kind == 0x04 and dest == 0x04 and len(frame) == 21 and frame[3] == 0x10:
-                self._settings_page = (now, frame[4:-1])
             if kind == 0x04 and len(frame) == 21 and (
                 (dest == 0x07 and frame[3] == 0x00) or (dest == 0x02 and frame[3] == EWT_RECORD)
             ):
@@ -976,9 +973,8 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
     async def _async_write_xor_settings(self, settings: dict[str, int | float]) -> None:
         """XOR: write the changed record-30 settings (fan slave page 10) through 07.
 
-        Levels and durations alone go as one-byte writes (live-tested). Once an imbalance
-        changes, all changes go as one full record 30, built at the grant from the newest
-        copy of the record, so no other byte changes.
+        One-byte writes for levels and durations (live-tested); one two-byte write per
+        imbalance (int16 LE), so its sign never changes in two steps. All are checked first.
         """
         byte_of = {key: byte for byte, key in XOR_SETTINGS.items()}
         byte_of.update({key: byte for byte, key in XOR_IMBALANCE.items()})
@@ -987,54 +983,29 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             raise HomeAssistantError(
                 f"Not writable on the XOR bus: {', '.join(sorted(unsupported))}"
             )
-        changes: dict[str, int] = {}
+        writes = []
         for key, value in settings.items():
             if key not in byte_of or value is None:
                 continue
             if isinstance(value, bool) or not isinstance(value, int | float) or value != int(value):
                 raise HomeAssistantError(f"{key} must be a whole number on the XOR bus")
             value = int(value)
-            if self._values.get(key) != value:
-                changes[key] = value
-        if not changes:
-            return
-        try:
-            for key, value in changes.items():
-                if key in FAN_IMBALANCE_KEYS:
-                    if value not in IMBALANCE_RANGE:
-                        raise ValueError(f"fan imbalance {value} not allowed (-50 to 50 %)")
-                else:
-                    check_write(SETTINGS_RECORD, byte_of[key], bytes((value,)))
-        except (ValueError, OverflowError) as err:
-            raise HomeAssistantError(str(err)) from err
-        if any(key in FAN_IMBALANCE_KEYS for key in changes):
-            by_byte = {byte_of[key]: value for key, value in changes.items()}
-
-            def build() -> bytes:
-                return settings_record(self._newest_settings_record(), by_byte)
-
+            if self._values.get(key) == value:
+                continue
             try:
-                placeholder = build()
-            except ValueError as err:
-                raise HomeAssistantError(f"Cannot write the fan settings: {err}") from err
-            await self._async_xor_job(SETTINGS_RECORD, placeholder, None, refresh=build)
-            for key, value in changes.items():
-                self._values[key] = float(value) if key in FAN_IMBALANCE_KEYS else value
-        else:
-            for key, value in changes.items():
-                await self.async_write_xor(SETTINGS_RECORD, byte_of[key], bytes((value,)))
-                self._values[key] = value
-        self.async_set_updated_data(dict(self._values))
-
-    def _newest_settings_record(self) -> bytes:
-        """The newest copy of record 30: fan slave page 10 or the master's copy to the panel."""
-        copies = [
-            copy for copy in (self._settings_page, self._panel_records.get(SETTINGS_RECORD))
-            if copy is not None
-        ]
-        if not copies:
-            raise ValueError("record 30 not seen since the start")
-        return max(copies, key=lambda copy: copy[0])[1]
+                data = (
+                    value.to_bytes(2, "little", signed=True) if key in FAN_IMBALANCE_KEYS
+                    else bytes((value,))
+                )
+                check_write(SETTINGS_RECORD, byte_of[key], data)
+            except (ValueError, OverflowError) as err:
+                raise HomeAssistantError(str(err)) from err
+            writes.append((key, byte_of[key], data, value))
+        for key, byte, data, value in writes:
+            await self.async_write_xor(SETTINGS_RECORD, byte, data)
+            self._values[key] = float(value) if key in FAN_IMBALANCE_KEYS else value
+        if writes:
+            self.async_set_updated_data(dict(self._values))
 
     def unit_values(self) -> dict[str, NovusValue]:
         """Return all known values, including restored ones."""
