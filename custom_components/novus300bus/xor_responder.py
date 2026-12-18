@@ -60,7 +60,8 @@ XOR_WRITES: dict[tuple[int, int], tuple[int, frozenset[int], str]] = {
 }
 # Record 30 bytes 4-5, 6-7, 8-9: fan imbalance of levels 1-3, signed int16 little-endian, whole
 # percent (panel-matched: 8/14/14 % = 08 00 0e 00 0e 00). Written as one two-byte short write per
-# level, so the value never passes through a wrong sign. Not yet live-tested from 07 (length 2).
+# level, so the value never passes through a wrong sign. Live test 18.12.2026: level 1 8 -> 9 -> 8 %
+# (01 03 04 33 09 00, one request, grant 90 10; panel and fan slave page 10 followed, no fault).
 SETTINGS_RECORD = 0x30
 IMBALANCE_WRITES = {
     (0x30, 4): "fan level 1 imbalance %",
