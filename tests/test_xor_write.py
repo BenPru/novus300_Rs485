@@ -276,12 +276,43 @@ class EnableCheckTest(unittest.TestCase):
         bus.send(clock_frame(0x61))
         self.assertIn("fault 097", " ".join(co.xor_write_problems(False)))
         bus.send(clock_frame(0))
+        self.assertIn("Not yet clear who answers at 07", " ".join(co.xor_write_problems(False)))
+        bus.send(clock_frame(0), 31)  # 30 s watched, 07 not polled (EWT-Klappe not ticked yet)
         self.assertEqual(co.xor_write_problems(False), [])
         self.assertEqual(co.xor_write_status(True), "Bereit zum Einschalten.")
         bus.send(FOREIGN_REPLY)
         self.assertIn("Another device answers at 07", " ".join(co.xor_write_problems(False)))
         co._transport = SimpleNamespace(realcom=True)
         self.assertIn("REAL_COM", " ".join(co.xor_write_problems(False)))
+
+    def polled(self, gaps, seconds=32):
+        """A bus where the master polls 07 with this repeating pattern of gaps, HA silent."""
+        bus = Bus(write=False)
+        self.addCleanup(bus.stop)
+        bus.send(clock_frame(0))
+        elapsed, i = 0.0, 0
+        while elapsed < seconds:
+            gap = gaps[i % len(gaps)]
+            bus.send(POLL07, gap)
+            elapsed, i = elapsed + gap, i + 1
+        return bus.co
+
+    def test_another_responder_without_probes_blocks_unless_forced(self):
+        co = self.polled([0.135])  # every poll answered at once: another HA, the GUI tool
+        self.assertIn("without the keep-alive's check", " ".join(co.xor_write_problems(False)))
+        self.assertEqual(co.xor_write_problems(False, force=True), [])
+        co._foreign_07 = True  # replies seen on the bus are never forced away
+        self.assertIn("Another device answers", " ".join(co.xor_write_problems(False, force=True)))
+
+    def test_keep_alive_is_recognized_by_its_probe(self):
+        co = self.polled([0.135] * 40 + [1.03])  # one skipped poll about every 6 s
+        self.assertEqual(co.xor_write_problems(False), [])
+        self.assertIn("The keep-alive answers at 07", co.xor_write_status(False))
+
+    def test_unanswered_07_is_no_obstacle(self):
+        co = self.polled([1.03])  # nobody answers: the master repeats every 1.03 s
+        self.assertEqual(co._answers_07(), "unanswered")
+        self.assertEqual(co.xor_write_problems(False), [])
 
     def test_status_while_enabled(self):
         bus = Bus()
@@ -332,6 +363,17 @@ class OptionsFlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(form["errors"], {"base": "xor_write_blocked"})
         self.assertIn("fault 097", form["description_placeholders"]["status"])
         flow._save.assert_not_called()
+
+    async def test_enable_anyway_is_passed_on_and_not_stored(self):
+        flow, co = self.flow()
+        fields = [str(k) for k in (await flow.async_step_xor_write())["data_schema"].schema]
+        self.assertEqual(fields, ["xor_write", "xor_write_force"])
+        await flow.async_step_xor_write({"xor_write": True, "xor_write_force": True})
+        co.xor_write_problems.assert_called_with(False, force=True)
+        flow._save.assert_called_once_with({"xor_write": True})
+        flow, _ = self.flow(enabled=True)  # only offered while enabling
+        fields = [str(k) for k in (await flow.async_step_xor_write())["data_schema"].schema]
+        self.assertEqual(fields, ["xor_write"])
 
     async def test_disable_just_returns_to_read_only(self):
         flow, co = self.flow(enabled=True)

@@ -28,7 +28,9 @@ from custom_components.novus300bus.xor_protocol import (
     TFT_MODES,
     NovusXorParser,
 )
-from custom_components.novus300bus.xor_responder import POLL_REPLY, PAGE_ACK, XorResponder
+from custom_components.novus300bus.xor_responder import (
+    PAGE_ACK, POLL_REPLY, Watch07, XorResponder,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 LED_FOLDERS = {"issue10"}
@@ -384,3 +386,37 @@ class ResponderDryRunTest(unittest.TestCase):
         self.assertLessEqual(len(failed), 1)
         sent = sum(job.state == "sent" for run in runs for job, _ in run.jobs)
         self.assertGreaterEqual(sent, 35)
+
+
+class Watch07RecordingTest(unittest.TestCase):
+    """Who answers 07, judged every 10 s from the master's polls as Home Assistant would."""
+
+    @staticmethod
+    def verdicts(path: Path) -> set[str]:
+        watch, seen, due = Watch07(), set(), None
+        for t, frame in timed_frames(path):
+            watch.observe(t, frame[0] == 0x07 and frame[2] == 0x01)
+            due = t if due is None else due
+            if t >= due:
+                seen.add(watch.verdict(t))
+                due = t + 10
+        return seen - {"watching"}
+
+    def check(self, name: str, expected: set[str]) -> None:
+        path = find(name)
+        if path is None:
+            self.skipTest(f"{name} not available")
+        self.assertEqual(self.verdicts(path), expected, name)
+
+    def test_keep_alive_alone_is_recognized_by_its_probe(self):
+        self.check("gui_20261217-102400.log", {"keepalive"})  # 6467 s, probe every 5 s
+
+    def test_a_steady_responder_is_never_taken_for_the_keep_alive(self):
+        # The GUI answers 07 (and is sometimes off: not polled); pauses give "unclear" at most.
+        self.check("gui_20261217-185909.log", {"other"})
+        self.check("gui_20261217-124031.log", {"other", "not_polled"})
+        self.check("gui_20261216-233038.log", {"other", "not_polled", "unclear"})
+
+    def test_nobody_answering(self):
+        self.check("gui_20261216-182106.log", {"unanswered", "not_polled"})
+

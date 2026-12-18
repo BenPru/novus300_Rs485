@@ -24,6 +24,7 @@ Times are in seconds (monotonic); the tests run on virtual time.
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import reduce
@@ -41,6 +42,60 @@ SILENCE = 3.0  # no frame for this long: mains off (or reconnect); a power-on sc
 SCAN_GAP = 0.06  # scan polls to 07 come 19 ms apart; answered polls about 135 ms, waiting ~1 s
 JOIN_POLLS = 3  # non-scan polls to 07 that show EWT-Klappe is ticked
 WRITE_TIMEOUT = 8.0  # the keep-alive keeps answering up to 5 s after a host comes back
+
+
+# Who answers 07 while Home Assistant does not: a client on the same network converter is not
+# seen (the converter passes no client's transmissions to the others), only the master's polls
+# to 07. Answered polls come about 130 ms apart (at most 0.44 s in the GUI recordings); a poll
+# nobody answered is repeated after 1.03 s. The keep-alive skips one poll every 5 s on purpose
+# (its probe): 1098 gaps over 1 s in 6467 s alone (gui_20261217-102400). A responder that never
+# skips (another Home Assistant with write access, the GUI tool) leaves no such gap: at most one
+# isolated master pause every few minutes in the GUI recordings.
+WATCH_WINDOW = 30.0  # seconds of polls judged; about five keep-alive probes
+MISS_GAP = 0.7  # a gap above this between polls to 07 is a repeat: the poll before went unanswered
+NOT_POLLED = 3.0  # no poll to 07 for this long: not polled (EWT-Klappe unticked, standby)
+
+
+class Watch07:
+    """Classify who answers 07 from the times of the master's polls to it (pure, no I/O)."""
+
+    def __init__(self) -> None:
+        self.started: float | None = None
+        self.polls: deque[float] = deque()
+
+    def reset(self) -> None:
+        self.started = None
+        self.polls.clear()
+
+    def observe(self, now: float, poll_to_07: bool) -> None:
+        """Every frame while Home Assistant does not answer 07."""
+        if self.started is None:
+            self.started = now
+        if poll_to_07:
+            self.polls.append(now)
+            while self.polls and now - self.polls[0] > WATCH_WINDOW + NOT_POLLED:
+                self.polls.popleft()
+
+    def verdict(self, now: float) -> str:
+        """watching, not_polled, unanswered, keepalive, other (never skips) or unclear."""
+        if self.started is None or now - self.started < WATCH_WINDOW:
+            return "watching"
+        recent = [t for t in self.polls if now - t <= WATCH_WINDOW]
+        if not recent or now - recent[-1] > NOT_POLLED:
+            return "not_polled"
+        missed = [b - a > MISS_GAP for a, b in zip(recent, recent[1:]) if b - a >= SCAN_GAP]
+        long = sum(missed)
+        if long >= len(missed) - long:
+            return "unanswered"
+        # The probe misses one poll and the keep-alive answers the repeat: a single long gap
+        # between answered polls. Back-to-back repeats are an outage (a client pausing), not it.
+        probes = sum(
+            gap and not (i and missed[i - 1]) and not (i + 1 < len(missed) and missed[i + 1])
+            for i, gap in enumerate(missed)
+        )
+        if probes >= 3:
+            return "keepalive"
+        return "other" if long <= 1 else "unclear"
 
 
 class XorWrite(NamedTuple):

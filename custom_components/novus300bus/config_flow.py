@@ -340,6 +340,9 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return NovusOptionsFlow(config_entry)
 
 
+XOR_WRITE_FORCE = "xor_write_force"  # dialog only: enable although 07 seems answered
+
+
 class NovusOptionsFlow(config_entries.OptionsFlow):
     _dialog = "plant"
 
@@ -522,16 +525,21 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
         if user_input is not None:
             wanted = bool(user_input[CONF_XOR_WRITE])
             if wanted and not enabled:
-                problems = coordinator.xor_write_problems(german)
+                # "Enable anyway" overrides only the guess who answers 07; never stored.
+                force = bool(user_input.get(XOR_WRITE_FORCE, False))
+                problems = coordinator.xor_write_problems(german, force=force)
                 if not problems:
                     return self._save({CONF_XOR_WRITE: True})
                 errors["base"] = "xor_write_blocked"
                 status = " ".join(problems)
             else:
                 return self._save({CONF_XOR_WRITE: wanted})
+        fields = {vol.Required(CONF_XOR_WRITE, default=enabled): bool}
+        if not enabled:
+            fields[vol.Optional(XOR_WRITE_FORCE, default=False)] = bool
         return self.async_show_form(
             step_id="xor_write",
-            data_schema=vol.Schema({vol.Required(CONF_XOR_WRITE, default=enabled): bool}),
+            data_schema=vol.Schema(fields),
             errors=errors,
             description_placeholders={"status": status},
         )

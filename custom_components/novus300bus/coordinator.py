@@ -64,8 +64,8 @@ from .xor_protocol import (
     bus_device, fault_device,
 )
 from .xor_responder import (
-    CLOCK_RECORD, EWT_RECORD, SETTINGS_RECORD, XOR_WRITES, XorResponder, build as xor_build,
-    check_write, clock_record, untick_record, write_frames,
+    ADDRESS as ADDRESS_07, CLOCK_RECORD, EWT_RECORD, SETTINGS_RECORD, XOR_WRITES, Watch07,
+    XorResponder, build as xor_build, check_write, clock_record, untick_record, write_frames,
 )
 from .protocol import (
     MODE_REQUEST_VALUES,
@@ -163,6 +163,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         self._xor_write_lock = asyncio.Lock()
         self._panel_records: dict[int, tuple[float, bytes]] = {}  # master -> panel, for readback
         self._foreign_07 = False
+        self._watch07 = Watch07()  # who answers 07 while we do not (reader thread, responder lock)
         self._record_a0: bytes | None = None  # accessories record, as the master has it
         if isinstance(self._parser, NovusXorParser):
             self._parser.on_frame = self._on_xor_frame
@@ -253,6 +254,7 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                 **self._parser.diagnostics(),
                 "write_enabled": self.xor_write_enabled,
                 "foreign_07": self._foreign_07,
+                "answers_07": self._answers_07(),
                 "responder": responder,
             }
         return {"framing": "CRC16", "read_only": False}
@@ -446,7 +448,9 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                     "answering there and writing is blocked", frame.hex(" ")
                 )
             if responder is None:
+                self._watch07.observe(now, dest == ADDRESS_07 and kind == 0x01)
                 return False
+            self._watch07.reset()
             responder.tick(now)
             reply = responder.feed(frame, now)
         if reply is not None:
@@ -566,8 +570,19 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
                 "The write was sent, but the Novus did not pass it on to the panel within 2 s"
             )
 
-    def xor_write_problems(self, german: bool) -> list[str]:
-        """Return why writing via EWT-Klappe cannot be enabled now (empty: it can)."""
+    def _answers_07(self) -> str:
+        """Who answers 07 while Home Assistant does not (see Watch07); "us" while we do."""
+        with self._responder_lock:
+            if self._responder is not None:
+                return "us"
+            return self._watch07.verdict(monotonic())
+
+    def xor_write_problems(self, german: bool, force: bool = False) -> list[str]:
+        """Return why writing via EWT-Klappe cannot be enabled now (empty: it can).
+
+        `force` skips only the guess from the master's polls (another client of the same
+        converter is never seen); replies seen on the bus, faults and limits always count.
+        """
         problems = []
         if not self.xor_tft:
             problems.append(
@@ -589,6 +604,23 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             problems.append(
                 "Ein anderes Gerät antwortet an 07 (eingebaute EWT-Klappe?)." if german
                 else "Another device answers at 07 (an EWT damper installed?)."
+            )
+        answers = self._answers_07()
+        if not force and answers == "other":
+            problems.append(
+                "07 wird bereits beantwortet, ohne die Prüfpausen des Keep-alive: vermutlich ein "
+                "anderes Home Assistant mit Schreibzugang oder das GUI-Werkzeug. Dort zuerst "
+                "ausschalten (oder \"Trotzdem einschalten\" wählen)." if german
+                else "07 is already answered without the keep-alive's check pauses: probably "
+                "another Home Assistant with write access or the GUI tool. Switch it off there "
+                "first (or choose \"Enable anyway\")."
+            )
+        elif not force and answers in ("watching", "unclear"):
+            problems.append(
+                "Noch unklar, wer an 07 antwortet (Home Assistant beobachtet den Bus 30 s): "
+                "gleich noch einmal versuchen (oder \"Trotzdem einschalten\" wählen)." if german
+                else "Not yet clear who answers at 07 (Home Assistant watches the bus for 30 s): "
+                "try again shortly (or choose \"Enable anyway\")."
             )
         with self._serial_lock:
             realcom = self._transport is not None and bool(self._transport.realcom)
@@ -617,6 +649,13 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
         problems = self.xor_write_problems(german)
         if problems:
             return " ".join(problems)
+        if self._answers_07() == "keepalive":
+            return (
+                "Bereit zum Einschalten. Der Keep-alive antwortet an 07; er tritt zurück, sobald "
+                "Home Assistant antwortet." if german
+                else "Ready to enable. The keep-alive answers at 07; it steps aside once Home "
+                "Assistant answers."
+            )
         return "Bereit zum Einschalten." if german else "Ready to enable."
 
     def transport_info(self) -> dict[str, Any]:

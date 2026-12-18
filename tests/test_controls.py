@@ -19,6 +19,7 @@ from custom_components.novus300bus import _platforms, _register_sub_devices, _sy
 from custom_components.novus300bus.button import async_setup_entry as setup_buttons
 from custom_components.novus300bus.capture import PassiveRecording
 from custom_components.novus300bus.config_flow import NovusConfigFlow, NovusOptionsFlow
+from custom_components.novus300bus.xor_responder import Watch07
 from custom_components.novus300bus.coordinator import NovusCoordinator
 from custom_components.novus300bus.diagnostics import async_get_config_entry_diagnostics
 from custom_components.novus300bus.fan import NovusBusFanEntity, NovusFanEntity
@@ -45,6 +46,7 @@ def coordinator(values=None):
     instance._xor_write_lock = asyncio.Lock()
     instance._panel_records = {}
     instance._foreign_07 = False
+    instance._watch07 = Watch07()
     instance._record_a0 = None
     instance._async_send = AsyncMock()
     instance.last_update_success = True

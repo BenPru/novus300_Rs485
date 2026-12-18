@@ -199,7 +199,11 @@
         "title": "Write access via EWT-Klappe (beta)",
         "description": "Home Assistant answers the Novus bus as the EWT-Klappe (address 07) and can then write, e.g. switch the mode. Only with the TFT panel.\n\n1. Enable this and save.\n2. At the panel, tick EWT-Klappe in Setup. Home Assistant answers within a few seconds.\n\n**Important:** if Home Assistant is away for more than about 10 seconds (restart, update, crash), the Novus shows fault 097 and stops polling its fan modules. Clear it by unticking EWT-Klappe at the panel (at once), or by switching the unit off at the mains for 30 seconds. With EWT-Klappe ticked, the unit also does not start after a power cut until address 07 answers.\n\nTo avoid both, run the optional keep-alive (`novus_keepalive.py`) on a device that is always on (NAS, Raspberry Pi). It answers 07 only while Home Assistant does not.\n\nSwitching this off returns to read-only: Home Assistant stops answering at 07, and EWT-Klappe stays ticked (the keep-alive takes over, or untick EWT-Klappe at the panel). To unregister 07 instead, press \"Unregister EWT-Klappe (07)\" first: Home Assistant unticks it, and the unit shows no fault.\n\nStatus: {status}",
         "data": {
-          "xor_write": "Write via EWT-Klappe"
+          "xor_write": "Write via EWT-Klappe",
+          "xor_write_force": "Enable anyway (07 check)"
+        },
+        "data_description": {
+          "xor_write_force": "Only if you know who answers 07: overrides the check that 07 is not already answered by another Home Assistant or the GUI tool. Replies seen on the bus, faults and the other limits still apply."
         }
       }
     },
