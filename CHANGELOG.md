@@ -24,7 +24,7 @@ Date-based versioning: `YEAR.MONTH.DAY`. Deutsch: [CHANGELOG.de.md](CHANGELOG.de
 ### Notes
 - **Every test run replays all local recordings** (`tests/test_recordings.py`): 49 TFT captures and the 15 issue #10 LED recordings. Panel detection is right in every recording with a sign and is never contradicted; framing loses at most 1 % of bytes; modes, stages and counters are plausible; the filter time counts down and agrees with the days byte; the labelled recordings show their labelled stages, modes and filter values. Recordings are not in Git; the tests read `NOVUS_CAPTURES` or `novus_v1_tool/captures` and are skipped without them.
 - The responder is tested against a simulated master, alone and next to the deployed keep-alive (a write gets through within 8 s while the keep-alive still answers first, at its 5 s probe), and dry-run over every GUI recording: it never answers a scan poll or another address, stays silent where EWT-Klappe was not ticked, and the 37 grants the master gave our GUI at `07` answer its requests (36 sent; the one power-on wake on the first poll after the scan is out of scope).
-- 204 offline tests pass (HA 2026.12.2, Python 3.14).
+- 205 offline tests pass (HA 2026.12.2, Python 3.14).
 
 ## 2026.11.30b1 (XOR read-only replacement)
 

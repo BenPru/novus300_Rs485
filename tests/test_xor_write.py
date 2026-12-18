@@ -536,6 +536,19 @@ class SettingsWriteTest(unittest.IsolatedAsyncioTestCase):
                 await call
 
 
+class RestoreTest(unittest.IsolatedAsyncioTestCase):
+    async def test_xor_does_not_restore_a_stored_imbalance(self):
+        stored = {"fan_level_1_imbalance": 0.5, "operating_time": 100.0}
+        for profile, expected in (("xor", None), ("crc16", 0.5)):
+            co = coordinator()
+            co._config = {"hardware_profile": profile}
+            co._counter_store.async_load = AsyncMock(return_value=dict(stored))
+            co.async_set_updated_data = Mock()
+            await co._async_restore_counters()
+            self.assertEqual(co._values.get("fan_level_1_imbalance"), expected, profile)
+            self.assertEqual(co._values["operating_time"], 100.0)
+
+
 class XorSettingsFlowTest(unittest.IsolatedAsyncioTestCase):
     def flow(self, write=True):
         co = coordinator()

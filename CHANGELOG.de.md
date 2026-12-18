@@ -24,7 +24,7 @@ Versionierung als Datum: `JAHR.MONAT.TAG`. English: [CHANGELOG.md](CHANGELOG.md)
 ### Hinweise
 - **Jeder Testlauf spielt alle lokalen Mitschnitte ab** (`tests/test_recordings.py`): 49 TFT-Mitschnitte und die 15 LED-Mitschnitte aus Ticket #10. Die Bedienteil-Erkennung stimmt in jedem Mitschnitt mit Merkmal und wird nie widersprochen; die Telegrammzerlegung verliert höchstens 1 % der Bytes; Modi, Stufen und Zähler sind plausibel; die Filterzeit zählt herunter und passt zum Tage-Byte; beschriftete Mitschnitte zeigen ihre beschrifteten Stufen, Modi und Filterwerte. Die Mitschnitte liegen nicht in Git; die Tests lesen `NOVUS_CAPTURES` oder `novus_v1_tool/captures` und werden ohne sie übersprungen.
 - Der Responder ist gegen einen simulierten Master getestet, allein und neben dem eingesetzten Keep-alive (ein Schreibauftrag kommt innerhalb von 8 s durch, während der Keep-alive noch zuerst antwortet, bei dessen 5-s-Probe), und im Trockenlauf über alle GUI-Mitschnitte: er antwortet nie auf eine Scan-Abfrage oder eine andere Adresse, bleibt still, wo die EWT-Klappe nicht angehakt war, und die 37 Freigaben, die der Master unserer GUI an `07` gab, beantworten seine Anfragen (36 gesendet; das eine Einschalt-Wecken bei der ersten Abfrage nach dem Scan ist nicht Teil davon).
-- 204 Offline-Tests bestehen (HA 2026.12.2, Python 3.14).
+- 205 Offline-Tests bestehen (HA 2026.12.2, Python 3.14).
 
 ## 2026.11.30b1 (rein lesender XOR-Ersatz)
 

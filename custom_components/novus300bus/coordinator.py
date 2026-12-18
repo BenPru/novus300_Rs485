@@ -289,6 +289,10 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             if counters:
                 await self._counter_store.async_save(counters)
 
+        if counters and self.read_only:
+            # XOR: the imbalance only as read in this run (fan slave page 10, within seconds).
+            # A stored one may be a CRC16 half percent the XOR form would round, then write.
+            counters = {k: v for k, v in counters.items() if k not in FAN_IMBALANCE_KEYS}
         if counters:
             raw_mode = counters.get("ventilation_mode_raw")
             if isinstance(raw_mode, int):

@@ -60,7 +60,7 @@ LEVEL_PERCENT = range(17, 101)
 # Record 30 bytes 4-5, 6-7, 8-9: fan imbalance of levels 1-3, signed int16 little-endian, whole
 # percent (panel-matched: 8/14/14 % = 08 00 0e 00 0e 00), one two-byte write per level, so the
 # value never passes through a wrong sign.
-IMBALANCE = range(-50, 51)
+IMBALANCE_PERCENT = range(-50, 51)
 
 # The writes Home Assistant may make: (record, first byte) -> XorWrite.
 # Only writes proven from 07 on the unit (16.-18.12.2026); more after their live tests.
@@ -77,9 +77,9 @@ XOR_WRITES: dict[tuple[int, int], XorWrite] = {
     (0x30, 3): XorWrite(LEVEL_PERCENT, "fan level 3 supply %"),
     # Live test 18.12.2026: level 1 8 -> 9 -> 8 % (01 03 04 33 09 00, one request, grant 90 10;
     # panel and fan slave page 10 followed, no fault).
-    (0x30, 4): XorWrite(IMBALANCE, "fan level 1 imbalance %", length=2, signed=True),
-    (0x30, 6): XorWrite(IMBALANCE, "fan level 2 imbalance %", length=2, signed=True),
-    (0x30, 8): XorWrite(IMBALANCE, "fan level 3 imbalance %", length=2, signed=True),
+    (0x30, 4): XorWrite(IMBALANCE_PERCENT, "fan level 1 imbalance %", length=2, signed=True),
+    (0x30, 6): XorWrite(IMBALANCE_PERCENT, "fan level 2 imbalance %", length=2, signed=True),
+    (0x30, 8): XorWrite(IMBALANCE_PERCENT, "fan level 3 imbalance %", length=2, signed=True),
     (0x30, 10): XorWrite(range(5, 121, 5), "boost duration, minutes"),
     (0x30, 11): XorWrite(frozenset({15, 30, 45}), "away duration, minutes per hour"),
     # Record 20 byte 4 bit 0 = filter reset (live test 17.12.2026: 90 days, counter cleared;
