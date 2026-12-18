@@ -213,6 +213,7 @@
       "write_failed": "Writing to the unit failed.",
       "invalid_number": "Enter a value with one decimal within the allowed range (hysteresis in steps of 0.5).",
       "invalid_imbalance": "Enter a percentage from -50 to 50 in steps of 0.5.",
+      "invalid_xor_imbalance": "Enter a whole percentage from -50 to 50 (XOR bus).",
       "configuration_unknown": "The unit configuration has not been received. Open the bypass page on the panel first.",
       "xor_write_blocked": "Writing cannot be enabled now; see the status below."
     }

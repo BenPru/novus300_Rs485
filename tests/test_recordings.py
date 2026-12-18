@@ -297,6 +297,7 @@ class RecordingReplayTest(unittest.TestCase):
             last = replay(path).last
             self.assertEqual([last[f"fan_level_{n}_percentage"] for n in (1, 2, 3)], [17, 50, 80])
             self.assertEqual(last["boost_duration_minutes"], 15)
+            self.assertEqual([last[f"fan_level_{n}_imbalance"] for n in (1, 2, 3)], [9, 15, 17])
 
     def test_labelled_tft_recordings(self):
         cases = {
@@ -310,6 +311,7 @@ class RecordingReplayTest(unittest.TestCase):
         if path := find("tick_ewt.log"):
             last = replay(path).last
             self.assertEqual([last[f"fan_level_{n}_percentage"] for n in (1, 2, 3)], [38, 55, 74])
+            self.assertEqual([last[f"fan_level_{n}_imbalance"] for n in (1, 2, 3)], [8, 14, 14])
             self.assertEqual(last["xor_bypass_upper_temperature"], 21.0)
 
     def _check_labelled(self, cases):

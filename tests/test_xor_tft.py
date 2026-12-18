@@ -70,6 +70,10 @@ class XorTftParserTest(unittest.TestCase):
         )
         self.assertEqual(values["boost_duration_minutes"], 45)
         self.assertEqual(values["away_duration_minutes"], 45)
+        # Panel: Disbalance 8/14/14 % (bytes 4-9, int16 LE).
+        self.assertEqual(
+            [values[f"fan_level_{n}_imbalance"] for n in (1, 2, 3)], [8.0, 14.0, 14.0]
+        )
         self.assertEqual(values["xor_bypass_upper_temperature"], 21.0)
         self.assertEqual(values["xor_bypass_lower_temperature"], 13.0)
         # Counters: 13 y 171 d 18:56 total, 13 y 86 d 3:19 fan.

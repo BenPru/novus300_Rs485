@@ -464,11 +464,43 @@ class SettingsWriteTest(unittest.IsolatedAsyncioTestCase):
     async def test_settings_refuse_what_the_xor_bus_cannot_write(self):
         before = len(self.bus.port.writes)
         with self.assertRaisesRegex(HomeAssistantError, "Not writable on the XOR bus"):
-            await self.bus.co.async_write_settings({"fan_level_1_imbalance": 2.0})
+            await self.bus.co.async_write_settings({"fan_stage_1_percentage": 20})
         with self.assertRaisesRegex(HomeAssistantError, "not allowed"):
             await self.bus.co.async_write_settings({"fan_level_1_percentage": 10})
+        with self.assertRaisesRegex(HomeAssistantError, "not allowed"):
+            await self.bus.co.async_write_settings({"fan_level_1_imbalance": 51})
+        with self.assertRaisesRegex(HomeAssistantError, "whole number"):
+            await self.bus.co.async_write_settings({"fan_level_1_imbalance": 2.5})
+        with self.assertRaisesRegex(HomeAssistantError, "record 30 not seen"):
+            await self.bus.co.async_write_settings({"fan_level_1_imbalance": 2})
         self.assertIsNone(self.bus.co._responder.job)
         self.assertEqual(len(self.bus.port.writes), before)
+
+    async def test_imbalance_goes_as_the_full_record_built_at_the_grant(self):
+        co = self.bus.co
+        co._values.update(fan_level_1_percentage=54, fan_level_2_imbalance=14.0)
+        page = bytes.fromhex("36 37 4a 08 00 0e 00 0e 00 2d 2d 5a 02 64 01 00")
+        self.bus.send(build(0x04, 0x04, b"\x10" + page))  # fan slave page 10 = record 30
+        self.assertEqual(co.unit_values()["fan_level_2_imbalance"], 14.0)
+        # The panel changes boost to 30 while our write waits: the newer panel copy is the base.
+        newer = bytearray(page)
+        newer[9] = 30
+        expected = bytearray(newer)
+        expected[0] = 55
+        expected[5:7] = b"\xfd\xff"  # level 2 imbalance -3 %, int16 LE
+
+        def grant():
+            self.bus.send(build(0x02, 0x04, b"\x30" + bytes(newer)), 0.01)
+            self.grant(0xCF, 0x90, build(0x01, 0x04, b"\x30" + bytes(expected)), 0x30,
+                       bytes(expected))
+
+        await self.drive(co.async_write_settings({
+            "fan_level_1_percentage": 55, "fan_level_2_imbalance": -3.0,
+            "fan_level_3_imbalance": None,  # unknown and not entered: not written
+        }), grant)
+        self.assertEqual(co._responder.stats["writes"], 1)
+        self.assertEqual((co._values["fan_level_1_percentage"], co._values["fan_level_2_imbalance"]),
+                         (55, -3.0))
 
     async def test_filter_reset_is_confirmed_by_the_cleared_counter(self):
         # 17.12.2026: data 01 02 04 23 01; the panel copy has byte 4 = 00 again, days 5a, counter 0
@@ -544,6 +576,34 @@ class XorSettingsFlowTest(unittest.IsolatedAsyncioTestCase):
             "away_duration_minutes": 45})
         saved = flow._save.call_args.args[0]
         self.assertEqual((saved["fan_level_1_percentage"], saved["daily_time_sync"]), (50, True))
+
+    async def test_imbalance_fields_show_the_unit_value(self):
+        flow, co = self.flow()
+        co._values["fan_level_2_imbalance"] = 14.0
+        schema = (await flow.async_step_general())["data_schema"].schema
+        sections = {str(k): v for k, v in schema.items()}
+        level_2 = {str(k): k for k in sections["fan_level_2"].schema.schema}
+        self.assertEqual(level_2["fan_level_2_imbalance"].default(), 14)
+        level_1 = {str(k): k for k in sections["fan_level_1"].schema.schema}
+        self.assertFalse(callable(level_1["fan_level_1_imbalance"].default))  # unknown: blank
+
+    async def test_save_writes_entered_imbalance_only(self):
+        flow, co = self.flow()
+        form = self.form_input()
+        form["fan_level_2"]["fan_level_2_imbalance"] = -3
+        await flow.async_step_general(form)
+        written = co.async_write_settings.await_args.args[0]
+        self.assertEqual(written["fan_level_2_imbalance"], -3.0)
+        self.assertNotIn("fan_level_1_imbalance", written)
+
+    async def test_imbalance_must_be_whole_percent(self):
+        flow, co = self.flow()
+        for bad in (2.5, 51):
+            form = self.form_input()
+            form["fan_level_1"]["fan_level_1_imbalance"] = bad
+            result = await flow.async_step_general(form)
+            self.assertEqual(result["errors"], {"base": "invalid_xor_imbalance"})
+        co.async_write_settings.assert_not_awaited()
 
     async def test_levels_must_rise(self):
         flow, co = self.flow()

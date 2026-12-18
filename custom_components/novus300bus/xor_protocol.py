@@ -54,6 +54,9 @@ SETTINGS = {
     10: "boost_duration_minutes",
     11: "away_duration_minutes",
 }
+# page 10 bytes 4-5, 6-7, 8-9: fan imbalance per level, int16 LE signed, whole percent (panel:
+# 8/14/14 % = 08 00 0e 00 0e 00; LED #10: 9/15/17)
+IMBALANCE = {4: "fan_level_1_imbalance", 6: "fan_level_2_imbalance", 8: "fan_level_3_imbalance"}
 BYPASS = {1: "xor_bypass_upper_temperature", 3: "xor_bypass_lower_temperature"}  # page 20
 COUNTERS = {3: "operating_time", 8: "fan_operating_time"}  # address 02 page f0
 
@@ -353,6 +356,10 @@ class NovusXorParser:
             values.update(self._decode_fan_page(payload))
         elif address == 0x04 and page == 0x10:
             values.update({key: payload[offset] for offset, key in SETTINGS.items()})
+            values.update({
+                key: float(int.from_bytes(payload[offset : offset + 2], "little", signed=True))
+                for offset, key in IMBALANCE.items()
+            })
             interval = payload[FILTER_INTERVAL_BYTE]
             values["xor_filter_interval_days"] = interval
             if interval != self._filter_interval_days:

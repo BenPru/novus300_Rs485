@@ -354,14 +354,15 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
         german = self.hass.config.language.startswith("de")
         if self._read_only and self._xor_writable:
             return (
-                "XOR mit Schreibzugang über EWT-Klappe: Lüfterstufen, Stoßlüftungs- und "
-                "Abwesenheitszeit werden aus der Anlage gelesen und beim Speichern über "
-                "Adresse 07 geschrieben (nur geänderte Werte). Disbalance und Filterintervall "
-                "sind auf dem XOR-Bus nicht schreibbar."
+                "XOR mit Schreibzugang über EWT-Klappe: Lüfterstufen mit Disbalance (ganze "
+                "Prozent), Stoßlüftungs- und Abwesenheitszeit werden aus der Anlage gelesen und "
+                "beim Speichern über Adresse 07 geschrieben (nur geänderte Werte). Das "
+                "Filterintervall ist auf dem XOR-Bus nicht schreibbar."
                 if german else
-                "XOR with write access via EWT-Klappe: fan levels, boost and away durations "
-                "are read from the unit and written through address 07 on saving (changed "
-                "values only). Imbalance and filter interval cannot be written on the XOR bus."
+                "XOR with write access via EWT-Klappe: fan levels with imbalance (whole "
+                "percent), boost and away durations are read from the unit and written through "
+                "address 07 on saving (changed values only). The filter interval cannot be "
+                "written on the XOR bus."
             )
         if self._read_only:
             return (
@@ -432,15 +433,30 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
                 default=self._value(CONF_DAILY_TIME_SYNC, DEFAULT_DAILY_TIME_SYNC),
             ): bool,
         }
+        unit = self._unit()
         for level, key in enumerate(PERCENTAGE_KEYS, start=1):
             current = int(
                 user_input[key] if user_input and key in user_input else self._value(key, 0)
             )
-            fields.update([self._section_field(
-                f"fan_level_{level}",
-                {vol.Required(key, default=current): _percentage_selector()},
-                required=True,
-            )])
+            level_fields = {vol.Required(key, default=current): _percentage_selector()}
+            imbalance_key = FAN_IMBALANCE_KEYS[level - 1]
+            imbalance = (
+                user_input[imbalance_key] if user_input and imbalance_key in user_input
+                else unit.get(imbalance_key)
+            )
+            # Only the value read from the unit: never a stored CRC16 value or a default.
+            marker = (
+                vol.Optional(imbalance_key, default=int(imbalance))
+                if isinstance(imbalance, int | float) and not isinstance(imbalance, bool)
+                else vol.Optional(imbalance_key)
+            )
+            level_fields[marker] = selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=-50, max=50, step=1,
+                    mode=selector.NumberSelectorMode.BOX, unit_of_measurement="%",
+                )
+            )
+            fields.update([self._section_field(f"fan_level_{level}", level_fields, required=True)])
         for key in (CONF_BOOST_DURATION_MINUTES, CONF_AWAY_DURATION_MINUTES):
             current = int(
                 user_input[key] if user_input and key in user_input else self._value(key, 0)
@@ -453,16 +469,26 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
         values = self._flatten_sections(
             user_input, (f"fan_level_{level}" for level in range(1, 4))
         )
-        settings = {
+        settings: dict[str, int | float] = {
             key: int(values[key])
             for key in (*PERCENTAGE_KEYS, CONF_BOOST_DURATION_MINUTES, CONF_AWAY_DURATION_MINUTES)
             if key in values
         }
         errors: dict[str, str] = {}
+        for key in FAN_IMBALANCE_KEYS:
+            value = values.get(key)
+            if value is None:
+                continue  # unknown and not entered: not written
+            if value != int(value) or not -50 <= value <= 50:
+                errors["base"] = "invalid_xor_imbalance"
+            else:
+                settings[key] = float(int(value))
         levels = [settings.get(key) for key in PERCENTAGE_KEYS]
-        if None in levels or not 17 <= levels[0] < levels[1] < levels[2] <= 100:
+        if not errors and (
+            None in levels or not 17 <= levels[0] < levels[1] < levels[2] <= 100
+        ):
             errors["base"] = "levels_order"
-        else:
+        if not errors:
             coordinator = self._config_entry.runtime_data
             try:
                 await coordinator.async_write_settings(settings)

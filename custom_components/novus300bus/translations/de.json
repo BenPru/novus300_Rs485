@@ -213,6 +213,7 @@
       "write_failed": "Schreiben in die Anlage fehlgeschlagen.",
       "invalid_number": "Wert mit einer Nachkommastelle im zulässigen Bereich eingeben (Hysterese in 0,5-Schritten).",
       "invalid_imbalance": "Prozentwert von -50 bis 50 in 0,5er-Schritten eingeben.",
+      "invalid_xor_imbalance": "Ganzen Prozentwert von -50 bis 50 eingeben (XOR-Bus).",
       "configuration_unknown": "Die Anlagenkonfiguration wurde noch nicht empfangen. Zuerst am Bedienteil die Bypass-Seite öffnen.",
       "xor_write_blocked": "Schreiben lässt sich gerade nicht einschalten; siehe Status unten."
     }
