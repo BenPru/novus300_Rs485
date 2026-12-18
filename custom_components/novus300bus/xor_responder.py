@@ -28,6 +28,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import reduce
 from operator import xor
+from typing import NamedTuple
 
 ADDRESS = 0x07
 MASTER = 0x01
@@ -42,33 +43,49 @@ JOIN_POLLS = 3  # non-scan polls to 07 that show EWT-Klappe is ticked
 WRITE_TIMEOUT = 8.0  # the keep-alive keeps answering up to 5 s after a host comes back
 
 
-# The writes Home Assistant may make: (record, first byte) -> (length, allowed values, what).
-# Only writes proven from 07 on the unit (16./17.12.2026); more after their live tests.
-XOR_WRITES: dict[tuple[int, int], tuple[int, frozenset[int], str]] = {
-    (0x00, 9): (1, frozenset({0, 1, 2, 3, 4, 5, 6, 8}), "mode (0 on, 1-3 levels, 4 boost, 5 away, 6 auto, 8 standby)"),
-    (0x40, 1): (1, frozenset(range(150, 256)), "bypass upper threshold, 0.1 degC (low byte; 15.0-25.5)"),
+class XorWrite(NamedTuple):
+    """One whitelisted write: the allowed values of the field, not of single bytes."""
+
+    allowed: range | frozenset[int]
+    what: str
+    length: int = 1  # bytes, little-endian
+    signed: bool = False
+
+    def encode(self, value: int) -> bytes:
+        return value.to_bytes(self.length, "little", signed=self.signed)
+
+
+SETTINGS_RECORD = 0x30
+LEVEL_PERCENT = range(17, 101)
+# Record 30 bytes 4-5, 6-7, 8-9: fan imbalance of levels 1-3, signed int16 little-endian, whole
+# percent (panel-matched: 8/14/14 % = 08 00 0e 00 0e 00), one two-byte write per level, so the
+# value never passes through a wrong sign.
+IMBALANCE = range(-50, 51)
+
+# The writes Home Assistant may make: (record, first byte) -> XorWrite.
+# Only writes proven from 07 on the unit (16.-18.12.2026); more after their live tests.
+XOR_WRITES: dict[tuple[int, int], XorWrite] = {
+    (0x00, 9): XorWrite(
+        frozenset({0, 1, 2, 3, 4, 5, 6, 8}),
+        "mode (0 on, 1-3 levels, 4 boost, 5 away, 6 auto, 8 standby)",
+    ),
+    (0x40, 1): XorWrite(range(150, 256), "bypass upper threshold, 0.1 degC (low byte; 15.0-25.5)"),
     # Record 30 = fan slave page 10 (live test 17.12.2026, byte 1 54 -> 55 -> 54 %; bytes 2, 3,
     # 10, 11 by the same mechanism). Grids as in the CRC16 settings dialog.
-    (0x30, 1): (1, frozenset(range(17, 101)), "fan level 1 supply %"),
-    (0x30, 2): (1, frozenset(range(17, 101)), "fan level 2 supply %"),
-    (0x30, 3): (1, frozenset(range(17, 101)), "fan level 3 supply %"),
-    (0x30, 10): (1, frozenset(range(5, 121, 5)), "boost duration, minutes"),
-    (0x30, 11): (1, frozenset({15, 30, 45}), "away duration, minutes per hour"),
+    (0x30, 1): XorWrite(LEVEL_PERCENT, "fan level 1 supply %"),
+    (0x30, 2): XorWrite(LEVEL_PERCENT, "fan level 2 supply %"),
+    (0x30, 3): XorWrite(LEVEL_PERCENT, "fan level 3 supply %"),
+    # Live test 18.12.2026: level 1 8 -> 9 -> 8 % (01 03 04 33 09 00, one request, grant 90 10;
+    # panel and fan slave page 10 followed, no fault).
+    (0x30, 4): XorWrite(IMBALANCE, "fan level 1 imbalance %", length=2, signed=True),
+    (0x30, 6): XorWrite(IMBALANCE, "fan level 2 imbalance %", length=2, signed=True),
+    (0x30, 8): XorWrite(IMBALANCE, "fan level 3 imbalance %", length=2, signed=True),
+    (0x30, 10): XorWrite(range(5, 121, 5), "boost duration, minutes"),
+    (0x30, 11): XorWrite(frozenset({15, 30, 45}), "away duration, minutes per hour"),
     # Record 20 byte 4 bit 0 = filter reset (live test 17.12.2026: 90 days, counter cleared;
     # the master acts on the bit and keeps 00 in the record).
-    (0x20, 4): (1, frozenset({0x01}), "filter reset"),
+    (0x20, 4): XorWrite(frozenset({0x01}), "filter reset"),
 }
-# Record 30 bytes 4-5, 6-7, 8-9: fan imbalance of levels 1-3, signed int16 little-endian, whole
-# percent (panel-matched: 8/14/14 % = 08 00 0e 00 0e 00). Written as one two-byte short write per
-# level, so the value never passes through a wrong sign. Live test 18.12.2026: level 1 8 -> 9 -> 8 %
-# (01 03 04 33 09 00, one request, grant 90 10; panel and fan slave page 10 followed, no fault).
-SETTINGS_RECORD = 0x30
-IMBALANCE_WRITES = {
-    (0x30, 4): "fan level 1 imbalance %",
-    (0x30, 6): "fan level 2 imbalance %",
-    (0x30, 8): "fan level 3 imbalance %",
-}
-IMBALANCE_RANGE = range(-50, 51)
 # Setting the clock (live test 17.12.2026): the full record 00 with byte 1 = 01, as the panel
 # writes it; see clock_record. The master passes it to the panel unchanged.
 CLOCK_RECORD = 0x00
@@ -107,18 +124,14 @@ def clock_record(moment, mode: int, run: int) -> bytes:
 
 def check_write(record: int, byte: int, data: bytes) -> str:
     """Return what a whitelisted write does; raise ValueError for any other write."""
-    if (record, byte) in IMBALANCE_WRITES:
-        what = IMBALANCE_WRITES[(record, byte)]
-        if len(data) != 2 or int.from_bytes(data, "little", signed=True) not in IMBALANCE_RANGE:
-            raise ValueError(f"value {data.hex(' ')} not allowed for {what} (-50 to 50)")
-        return what
     spec = XOR_WRITES.get((record, byte))
     if spec is None:
         raise ValueError(f"writing record {record:02x} byte {byte} is not supported")
-    length, allowed, what = spec
-    if len(data) != length or any(value not in allowed for value in data):
-        raise ValueError(f"value {data.hex(' ')} not allowed for {what}")
-    return what
+    if len(data) != spec.length or (
+        int.from_bytes(data, "little", signed=spec.signed) not in spec.allowed
+    ):
+        raise ValueError(f"value {data.hex(' ')} not allowed for {spec.what}")
+    return spec.what
 
 
 def write_frames(record: int, byte: int, data: bytes) -> tuple[bytes, bytes]:

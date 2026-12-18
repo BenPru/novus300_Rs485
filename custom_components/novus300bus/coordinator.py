@@ -64,8 +64,8 @@ from .xor_protocol import (
     bus_device, fault_device,
 )
 from .xor_responder import (
-    CLOCK_RECORD, EWT_RECORD, SETTINGS_RECORD, XorResponder, build as xor_build, check_write,
-    clock_record, untick_record, write_frames,
+    CLOCK_RECORD, EWT_RECORD, SETTINGS_RECORD, XOR_WRITES, XorResponder, build as xor_build,
+    check_write, clock_record, untick_record, write_frames,
 )
 from .protocol import (
     MODE_REQUEST_VALUES,
@@ -973,8 +973,8 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
     async def _async_write_xor_settings(self, settings: dict[str, int | float]) -> None:
         """XOR: write the changed record-30 settings (fan slave page 10) through 07.
 
-        One-byte writes for levels and durations (live-tested); one two-byte write per
-        imbalance (int16 LE), so its sign never changes in two steps. All are checked first.
+        Each value is encoded by its XOR_WRITES entry (imbalance: one int16 LE write, so its
+        sign never changes in two steps). All are checked before the first write.
         """
         byte_of = {key: byte for byte, key in XOR_SETTINGS.items()}
         byte_of.update({key: byte for byte, key in XOR_IMBALANCE.items()})
@@ -992,15 +992,10 @@ class NovusCoordinator(DataUpdateCoordinator[dict[str, NovusValue]]):
             value = int(value)
             if self._values.get(key) == value:
                 continue
-            try:
-                data = (
-                    value.to_bytes(2, "little", signed=True) if key in FAN_IMBALANCE_KEYS
-                    else bytes((value,))
-                )
-                check_write(SETTINGS_RECORD, byte_of[key], data)
-            except (ValueError, OverflowError) as err:
-                raise HomeAssistantError(str(err)) from err
-            writes.append((key, byte_of[key], data, value))
+            spec = XOR_WRITES[(SETTINGS_RECORD, byte_of[key])]
+            if value not in spec.allowed:
+                raise HomeAssistantError(f"value {value} not allowed for {spec.what}")
+            writes.append((key, byte_of[key], spec.encode(value), value))
         for key, byte, data, value in writes:
             await self.async_write_xor(SETTINGS_RECORD, byte, data)
             self._values[key] = float(value) if key in FAN_IMBALANCE_KEYS else value
