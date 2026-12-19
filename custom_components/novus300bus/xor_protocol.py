@@ -46,6 +46,12 @@ TFT_MODE_VALUES = {name: value for value, name in TFT_MODES.items()}  # for writ
 TFT_MODE_BYTE = 1  # unit 04 page 00; the clock frame carries the same value in byte 8
 TFT_LAST_STAGE_BYTE = 8  # unit 04 page 00: last manual stage, kept during standby
 
+# Unit 04 page 00 byte 15: 01 with the LED panel, 00 with the TFT panel (all recordings to
+# 19.12.2026, and the independent github.com/arduinoProjz/paulFanSpeed). Only three units
+# recorded, so it is used only where the page's other bytes do not tell the panel.
+PANEL_FLAG_BYTE = 15
+PANEL_FLAGS = {0x00: PANEL_TFT, 0x01: PANEL_LED}
+
 # Both panels: unit 04 page 10 (panel-confirmed on the TFT unit, same layout on the LED unit).
 SETTINGS = {
     1: "fan_level_1_percentage",
@@ -62,15 +68,14 @@ COUNTERS = {3: "operating_time", 8: "fan_operating_time"}  # address 02 page f0
 
 # Both panels, unit 04 page 00 (17.12.2026, all recordings): byte 3 = whole filter days left
 # (90 after a reset, 0 when due), bytes 10-11 = run time since the filter reset in 3-minute
-# steps, capped at the interval (43200 = 90 days). Page 10 byte 12 = 90 on both units,
-# probably the filter interval in days (not panel-confirmed): used only while it agrees
-# with byte 3.
+# steps, capped at the interval (43200 = 90 days). Page 10 byte 12 is the filter interval in
+# days: 90 on two units; 120 on a third, whose counter is capped at 57600 = 120 days. Not
+# panel-confirmed, so it is used only while it agrees with byte 3.
 FILTER_DAYS_BYTE = 3
 FILTER_COUNTER_BYTES = slice(10, 12)
 FILTER_COUNTER_STEP = 180  # seconds
 FILTER_INTERVAL_BYTE = 12  # page 10
 
-# Fan-slave poll reply `04 06 xx`, status byte seen on each unit (all recordings to 17.12.2026).
 # Clock byte 0 (both units, 16./17.12.2026): 0 = no message, 05 = supply air too cold (frost
 # stop), 90 + X (0x5a + X) = bus fault: the expected device X does not answer (the panel shows
 # e.g. 097); the master then stalls and no longer polls the fan modules.
@@ -118,10 +123,6 @@ def fault_message(code: int) -> str:
     return FAULT_MESSAGES.get(code, f"code_{code}")
 
 
-FAN_STATUS_LED = {0x15}
-FAN_STATUS_TFT = {0x1D, 0x19, 0x0D, 0x09, 0x0A, 0x08}
-
-
 def _duration_seconds(raw: bytes) -> int:
     """[minute, hour, days lo, days hi, years], as in the CRC16 counters."""
     minute, hour, days_low, days_high, years = raw
@@ -132,8 +133,10 @@ def _duration_seconds(raw: bytes) -> int:
 def panel_evidence(frame: bytes) -> tuple[str, str] | None:
     """Return (panel, reason) if this frame tells the panel type, else None.
 
-    Only one combination is ambiguous: fan page 00 with bytes 1/8 = 03 and 13/14 = 01/01
-    (TFT stage 3 and LED stage 1 with supply and extract), and the clock with mode 03.
+    Fan page 00 with bytes 1/8 = 03 and 13/14 = 01/01 (TFT stage 3 or LED stage 1 with
+    supply and extract) is told apart by byte 15 only. The clock with mode 03 tells nothing.
+    The fan slave's poll status (`04 06 xx`) is no sign: 15 comes from the LED unit and from
+    a TFT unit (issue #10, 19.12.2026), where it blocked the decision.
     """
     address, _, kind = frame[:3]
     payload = frame[3:-1]
@@ -143,16 +146,14 @@ def panel_evidence(frame: bytes) -> tuple[str, str] | None:
         stage, mode = payload[1 + FAN_STAGE_OFFSET], payload[1 + OPERATING_MODE_OFFSET]
         if (stage, mode) != (0x01, 0x01):
             return PANEL_LED, f"fan page 00 bytes 13/14 = {stage:02x}/{mode:02x}"
+        flag = payload[PANEL_FLAG_BYTE]
+        if flag in PANEL_FLAGS:
+            return PANEL_FLAGS[flag], f"fan page 00 byte 15 = {flag:02x}"
     elif kind == 0x00 and address == 0x00 and payload[8] != 0x03:
         return PANEL_TFT, f"clock mode {payload[8]:02x}"
     elif kind == 0x02 and address == 0x01:
         if payload[0] == 0x82:
             return PANEL_TFT, "panel writes record 00 (time and mode)"
-        if payload[0] & 0x7F == 0x04 and len(payload) == 3:
-            if payload[2] in FAN_STATUS_LED:
-                return PANEL_LED, f"fan status {payload[2]:02x}"
-            if payload[2] in FAN_STATUS_TFT:
-                return PANEL_TFT, f"fan status {payload[2]:02x}"
     return None
 
 

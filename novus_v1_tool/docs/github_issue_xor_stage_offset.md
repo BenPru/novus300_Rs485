@@ -161,7 +161,7 @@ reply is `01:02 02 10` on both units; the only panel-side difference is the writ
 LED `92` → page `20`). Other differences come from the other devices:
 - fan slave → master status (`01:02 04 06 xx`): TFT unit `1d` (standby `09`, start `08`/`0d`), LED unit `15`
   (also `05`, `84 06 15`). Bit `0x08` is set in every value on this unit and in no value on the LED unit. Bit `0x10`
-  follows "fans running" on both.
+  follows "fans running" on both. (19.12.2026: a second TFT unit also sends `15`, so this does not tell the panel.)
 - defroster → master reply (`01:02 05 01 00`) only exists on this unit, because it has a defroster at `05`.
 - the LED unit's fan slave additionally sends rare `01:02 04 2c 01` / `2c 02` / `2d 01`; this unit's never did.
 

@@ -620,6 +620,15 @@ LED p00 reads `03 01 4d 00 7f 00 00 03 00 d6 19 00 07 04 01 00` (boost, stage 7)
 | 10–11 | constant `c0 a8` = 43200 | **counter, +1 every 3.02 min**, see below |
 | 13 | always `01` | LED stage 1–7 |
 | 14 | `01` | air mode: 1 supply+extract, 2 extract only, 3 supply only, 4 boost |
+| 15 | always `00` (14,922 pages) | always `01` (167 pages) |
+
+Byte 15 tells the panel type (19.12.2026). The same byte in panel record 20 (`02:20`, `01:20`) agrees in all recordings. The 2016 Arduino project [paulFanSpeed](https://github.com/arduinoProjz/paulFanSpeed) (written for a Focus 200) uses it the same way: record 20 data byte 14, not counting the page byte, 1 = LED, 0 = TFT. We have recordings of three units only, so it might describe the unit's configuration rather than the panel itself.
+
+**Second TFT unit (issue #10, recorded 19.12.2026, level 2):** p00 `02 01 00 04 7f 00 00 02 00 00 e1 00 01 01 00 00`, p10 `1c 36 44 00 00 fe ff fc ff 0f 1e 78 02 64 03 00`.
+
+- Byte 15 is `00` here too, but its fan slave answers the poll with status `15`, like the LED unit. The poll status therefore does not tell the panel type.
+- p10 byte 12 = `78` (120) and the p00 counter is 57600 = 120 days in 3-minute steps, with 0 days left: byte 12 is the filter interval and the counter stops there.
+- Record a0 byte 1 was `02` in a page sent to `07` (never acked) and `04` in the last record the panel wrote. The meaning of `04` is unknown.
 
 The bytes 10–11 counter (uint16 LE):
 

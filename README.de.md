@@ -59,7 +59,8 @@ wählen, nicht allein nach Baujahr oder Aussehen des Bedienteils.
 | Novus 300, laut Nutzer 2014, TFT `ETA0036E29A`, Lüfterslave `SWZ0025B26A`, externer PTC-Defroster `ST00064E24A`; Bypass deaktiviert | CRC16-Referenzprofil; Stable 2026.11.21 | **Positiv live getestet:** Temperaturen, Betriebsdaten, Modusrückmeldung und Controllerreaktion auf HA-Stufenwechsel. Panel-Synchronisation weiter offen, siehe Einschränkungen. |
 | Zweite Novus 300, laut Nutzer 2014, TFT `ETA0036E30A`, Bypass vorhanden, kein Defroster | CRC16-Referenzprofil; Stable 2026.11.21 | **Positiv live getestet:** Empfang und dekodierte Betriebsdaten. Bypass-Konfiguration/-Status untersucht; direkte Klappensteuerung nicht unterstützt. |
 | Novus 300 erster Generation, laut Nutzer 2011, LED-Tastenpanel und Erdwärmetauscher; Waveshare RS232/485/422 TO POE ETH (B), Firmware V1.523 | XOR-Telegramme; tatsächliche Novus-HW/FW unbekannt; [Ticket #10](https://github.com/BenPru/novus300_Rs485/issues/10) | **Negativ mit CRC16**, auch bei dynamischen Adressen. **Positiv mit dem XOR-Profil (lesen):** Nutzer bestätigt alle sieben Stufen; 15 beschriftete Mitschnitte belegen Stufen, Betriebsarten, Stoßlüftung und ihr Ende, den Filter-Countdown und Störung 094 und werden jedes Mal als LED-Panel erkannt. Temperaturen gibt es auf diesem Bus nicht. Schreiben wird für das LED-Panel nicht angeboten. |
-| Novus 300 erster Generation, TFT-Panel; Master `SWZ.0015.B.2.9G`, Lüfterslave `SWZ.0016.B.2.5F`, Panel `ETA.0017.E.2.8M`, Defroster `ST0.0040.E.2.4E`; Waveshare RS485 TO POE ETH (Transfer Protocol None) und USB-RS-485-Adapter | XOR-Telegramme, TFT-Panel; Home Assistant antwortet als EWT-Klappe (`07`) | **Positiv live getestet, lesen und schreiben (Beta):** Modus, Standby, Stoßlüftung, Lüfterstufen, Disbalance, Stoß-/Abwesend-Dauer, Filter-Reset und Uhrzeit am 17.–18.12.2026 von `07` geschrieben, ohne Störung; 49 Mitschnitte nachgespielt. Die Frostschutzschwelle erreicht Panel und Lüfterslave, aber nicht den Defroster; sie bleibt nur lesbar. |
+| Novus 300 erster Generation, TFT-Panel; Master `SWZ.0015.B.2.9G`, Lüfterslave `SWZ.0016.B.2.5F`, Panel `ETA.0017.E.2.8M`, Defroster `ST0.0040.E.2.4E`; Waveshare RS485 TO POE ETH (Transfer Protocol None) und USB-RS-485-Adapter | XOR-Telegramme, TFT-Panel; Home Assistant antwortet als EWT-Klappe (`07`) | **Positiv live getestet, lesen und schreiben (Beta):** Modus, Standby, Stoßlüftung, Lüfterstufen, Disbalance, Stoß-/Abwesend-Dauer, Filter-Reset und Uhrzeit am 17.–18.12.2026 von `07` geschrieben, ohne Störung; 54 Mitschnitte nachgespielt. Die Frostschutzschwelle erreicht Panel und Lüfterslave, aber nicht den Defroster; sie bleibt nur lesbar. |
+| Novus 300 erster Generation, laut Nutzer 2014, TFT-Panel, Defroster am Bus-Thermostat USP; Ebyte NE2-D11P | XOR-Telegramme; Lüfterstatus `15`; [Ticket #10](https://github.com/BenPru/novus300_Rs485/issues/10) | **Empfang gemeldet.** Mitschnitt nachgespielt: TFT-Panel und Stufe 2 ab 2026.12.19b1 erkannt. Schreiben ungetestet. |
 | Novus 300, Inbetriebnahme Januar 2019, **wahrscheinlich RD, Typenschild noch nicht bestätigt**; TFT Nr. 1 `ETA0036E31E`, Master `SWZ0024B31A`, Lüfterslave `SWZ0025B27A`, elektrischer Defroster `ST00064E26E`; kein Bypass/Nachheizer/EWT; FTDI DSD TECH SH-U14 | CRC16; Panel-Slot `04`, Lüfterslave `08`, Defroster `09`, Freislot-Abfrage `FF`; [Ticket #11](https://github.com/BenPru/novus300_Rs485/issues/11) | **Positiver Empfang gemeldet; alle sechs Mitschnitte offline nachgespielt.** CRC16-Beta 2026.11.26b1 korrigiert Startwerte und gewählten Automatikmodus. **Modusschreiben mit Standard-Bridge funktioniert nicht:** Slot `05` fehlt. Experimentelle externe Schreibzugriffe lösen Vollübertragung und etwa 15 s Statuswechsel aus; Harmlosigkeit ungeklärt. |
 | Weitere Novus-300/450-**RD-Kombinationen (redesign)** ab Seriennummernbereich `15000-2`, mit RD-LED- oder TFT-Bedienteil | Protokoll-/Firmwarekompatibilität anderer Kombinationen nicht belegt | **Ungetestet**, kein negatives Testergebnis. Aus dem wahrscheinlichen RD-Beispiel oben keine allgemeine Kompatibilität ableiten. |
 
@@ -167,8 +168,8 @@ widersprechenden.
 **Nicht auf dem XOR-Bus:** Temperaturen und die Stellung der Bypassklappe.
 Telegrammzähler, Busuhr und Rohseiten stehen nur in der Diagnose.
 
-Jeder Testlauf spielt die lokalen Mitschnitte nach: 49 einer TFT-Anlage und die
-15 LED-Mitschnitte aus [Ticket #10](https://github.com/BenPru/novus300_Rs485/issues/10).
+Jeder Testlauf spielt die lokalen Mitschnitte nach: 54 einer TFT-Anlage,
+einer einer zweiten TFT-Anlage und 15 einer LED-Anlage (beide [Ticket #10](https://github.com/BenPru/novus300_Rs485/issues/10)).
 
 ### Schreibzugang über EWT-Klappe (Beta, TFT-Panel)
 
@@ -254,7 +255,7 @@ antwortet. Das LED-Panel bietet noch keinen Schreibzugang.
 
 ## Installation mit HACS
 
-[![In HACS öffnen](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=BenPru&repository=novus300_Rs485&category=integration)
+[![In HACS öffnen](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=uw4&repository=novus300_Rs485&category=integration)
 [![Integration hinzufügen](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=novus300bus)
 
 Der erste Button öffnet dieses Repository in HACS deiner Home-Assistant-Instanz.
@@ -265,7 +266,7 @@ Alternativ manuell installieren und einrichten:
 
 1. In HACS **Integrationen** öffnen.
 2. Über das Drei-Punkte-Menü **Benutzerdefinierte Repositorys** wählen.
-3. `https://github.com/BenPru/novus300_Rs485` eintragen und als Kategorie
+3. `https://github.com/uw4/novus300_Rs485` eintragen und als Kategorie
    **Integration** auswählen.
 4. Die Integration herunterladen und Home Assistant neu starten.
 5. Unter **Einstellungen → Geräte & Dienste → Integration hinzufügen** nach

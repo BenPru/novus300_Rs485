@@ -6,8 +6,8 @@ by os.pathsep) or from novus_v1_tool/captures; without them these tests are skip
 - `*.log`: novus_bus.py / novus_timing.py records (<d time><H length><bytes>), TFT unit
 - `*.bin`: raw byte stream, TFT unit
 - `*.json`: Home Assistant diagnostics with a passive recording or the raw bus log;
-  files in a folder named `issue10` are from the LED unit of issue #10, all others from
-  the TFT unit.
+  files in a folder named `issue10` are from the LED unit of issue #10, those in
+  `issue10_tft` from the second TFT unit reported there, all others from the first TFT unit.
 """
 
 from __future__ import annotations
@@ -23,7 +23,10 @@ from custom_components.novus300bus.xor_protocol import (
     fault_device,
     FAN_STAGES,
     OPERATING_MODES,
+    PANEL_FIRST_EVIDENCE,
     PANEL_LED,
+    PANEL_FLAG_BYTE,
+    PANEL_FLAGS,
     PANEL_TFT,
     TFT_MODES,
     NovusXorParser,
@@ -137,7 +140,8 @@ class Replay:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self.parser = NovusXorParser()
+        self.panel_flags: set[int] = set()  # fan page 00 byte 15
+        self.parser = NovusXorParser(on_frame=self._note_panel_flag)
         transport = TransportDecoder()
         self.bytes = 0
         # Values from the moment the panel is decided; before that a run flag 0 is
@@ -170,6 +174,10 @@ class Replay:
                 self.last.update(reading)
         self.diagnostics = self.parser.diagnostics()
 
+    def _note_panel_flag(self, frame: bytes) -> None:
+        if frame[:4] == b"\x04\x11\x04\x00":
+            self.panel_flags.add(frame[3 + PANEL_FLAG_BYTE])
+
 
 _CACHE: dict[Path, Replay] = {}
 
@@ -195,10 +203,21 @@ class RecordingReplayTest(unittest.TestCase):
             with self.subTest(recording=path.name):
                 result = replay(path)
                 evidence = result.diagnostics["panel_evidence"]
-                if not evidence:
-                    continue  # no fan slave or non-03 clock in the file (one short LED log)
-                self.assertEqual(result.parser.panel, expected_panel(path))
-                self.assertEqual(set(evidence), {expected_panel(path)}, evidence)
+                self.assertLessEqual(set(evidence), {expected_panel(path)}, evidence)
+                # Too few signs only in short recordings (3000 bytes hold 1-2 fan pages).
+                decided = sum(evidence.values()) >= PANEL_FIRST_EVIDENCE
+                self.assertEqual(result.parser.panel, expected_panel(path) if decided else None)
+                if not decided:
+                    self.assertLess(result.bytes, 5000)
+
+    def test_fan_page_byte_15_always_names_the_panel(self):
+        seen = set()
+        for path in recordings():
+            with self.subTest(recording=path.name):
+                flags = replay(path).panel_flags
+                self.assertLessEqual({PANEL_FLAGS.get(f) for f in flags}, {expected_panel(path)})
+                seen |= flags
+        self.assertEqual(seen, set(PANEL_FLAGS))
 
     def test_framing_loses_almost_nothing(self):
         for path in recordings():
@@ -310,6 +329,13 @@ class RecordingReplayTest(unittest.TestCase):
             "gui_20261216-183844.log": ("run_state", {"running", "starting", "stopped"}),
         }
         self._check_labelled(cases)
+        if path := find("status15-level2.json"):  # second TFT unit, fan status 15
+            last = replay(path).last
+            self.assertEqual(last["ventilation_mode"], "level_2")
+            self.assertEqual([last[f"fan_level_{n}_percentage"] for n in (1, 2, 3)], [28, 54, 68])
+            self.assertEqual([last[f"fan_level_{n}_imbalance"] for n in (1, 2, 3)], [0, -2, -4])
+            self.assertEqual(last["xor_filter_interval_days"], 120)
+            self.assertEqual(last["xor_filter_runtime"], 120 * 86400)  # due, counter capped
         if path := find("tick_ewt.log"):
             last = replay(path).last
             self.assertEqual([last[f"fan_level_{n}_percentage"] for n in (1, 2, 3)], [38, 55, 74])
