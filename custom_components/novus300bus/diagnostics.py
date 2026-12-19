@@ -15,6 +15,10 @@ async def async_get_config_entry_diagnostics(
     coordinator = entry.runtime_data
     values = dict(coordinator.data)
     return {
+        "hardware_profile": coordinator.hardware_profile,
+        "read_only": coordinator.read_only,
+        "protocol": coordinator.protocol_diagnostics(),
+        "passive_recording": coordinator.passive_recording.snapshot(),
         "entry": {"data": dict(entry.data), "options": dict(entry.options)},
         "values": values,
         "parameter_block": {
@@ -22,8 +26,9 @@ async def async_get_config_entry_diagnostics(
         },
         "message_history": coordinator.message_history(),
         "status_events": coordinator.status_events(),
+        "transport": coordinator.transport_info(),
         "raw_bus_log": {
-            "description": "Last received serial chunks (UTC time, hex bytes)",
+            "description": "Last received chunks as read from the port, before any REAL_COM decoding (UTC time, hex bytes)",
             "chunks": [{"time": t, "hex": h} for t, h in list(coordinator.raw_log)],
         },
     }

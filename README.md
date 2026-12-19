@@ -18,9 +18,16 @@ connection reads continuously and, only through the `socket://` bridge
 with the command whitelist enabled, can request a ventilation mode via
 `select.novus300_ventilation_mode` (Automatic, levels 1–3, away, boost).
 
+First-generation units (serial numbers up to 14999) use a different bus
+protocol with an XOR checksum. The **XOR** profile reads them with the
+LED/button panel and with the TFT panel. With the TFT panel it can also write
+(beta) by answering on the bus as the EWT-Klappe. See
+[First-generation Novus (XOR bus)](#first-generation-novus-xor-bus).
+
 ## Contents
 
 - [Tested hardware and compatibility](#tested-hardware-and-compatibility)
+- [First-generation Novus (XOR bus)](#first-generation-novus-xor-bus)
 - [Requirements](#requirements)
 - [Install with HACS](#install-with-hacs)
 - [Connect and configure RS-485](#connect-and-configure-rs-485)
@@ -39,7 +46,7 @@ with the command whitelist enabled, can request a ventilation mode via
 
 ## Tested hardware and compatibility
 
-Status as of **2026-11-28**. These are tested combinations, **not a blanket
+Status as of **2026-12-18**. These are tested combinations, **not a blanket
 compatibility promise for every Novus of the same year**. Years are owner-reported;
 the 2011 issue includes dated component labels. Select profiles by captured
 protocol, not year or panel appearance alone.
@@ -48,7 +55,9 @@ protocol, not year or panel appearance alone.
 |---|---|---|
 | Novus 300, reported 2014, TFT panel `ETA0036E29A`, fan slave `SWZ0025B26A`, external PTC defroster `ST00064E24A`; bypass disabled | CRC16 reference profile; stable 2026.11.21 | **Positive live tests:** temperatures, operating data, mode feedback and controller response to HA stage changes. Panel synchronization remains unresolved; see limitations below. |
 | Second Novus 300, reported 2014, TFT panel `ETA0036E30A`, installed bypass, no defroster | CRC16 reference profile; stable 2026.11.21 | **Positive live tests:** reception and decoded operating data. Bypass configuration/status decoding has been investigated; direct flap control is unsupported. |
-| First-generation Novus 300, reported 2011, LED/button panel and ground heat exchanger; Waveshare RS232/485/422 TO POE ETH (B), firmware V1.523 | XOR framing; actual Novus HW/FW versions unknown; [issue #10](https://github.com/BenPru/novus300_Rs485/issues/10) | **Negative with CRC16**, including dynamic addresses. **Positive stage readback:** owner confirms all seven stages with XOR beta 2026.11.24b1; labelled captures independently reproduce stages 1/2. No temperatures or writes yet. |
+| First-generation Novus 300, reported 2011, LED/button panel and ground heat exchanger; Waveshare RS232/485/422 TO POE ETH (B), firmware V1.523 | XOR framing; actual Novus HW/FW versions unknown; [issue #10](https://github.com/BenPru/novus300_Rs485/issues/10) | **Negative with CRC16**, including dynamic addresses. **Positive with the XOR profile (reading):** owner confirms all seven stages; 15 labelled recordings reproduce stages, modes, boost and its expiry, the filter countdown and fault 094, and are detected as LED panel every time. No temperatures on this bus. Writing is not offered for the LED panel. |
+| First-generation Novus 300, TFT panel; master `SWZ.0015.B.2.9G`, fan slave `SWZ.0016.B.2.5F`, panel `ETA.0017.E.2.8M`, defroster `ST0.0040.E.2.4E`; Waveshare RS485 TO POE ETH (Transfer Protocol None) and a USB RS-485 adapter | XOR framing, TFT panel; Home Assistant answers as EWT-Klappe (`07`) | **Positive live tests, reading and writing (beta):** mode, standby, boost, fan levels, imbalance, boost/away durations, filter reset and clock written from `07` on 17–18 Dec 2026 without a fault; 54 recordings replayed. The frost threshold reaches the panel and fan slave but not the defroster, so it stays read-only. |
+| First-generation Novus 300, reported 2014, TFT panel, defroster on a Bus-Thermostat USP; Ebyte NE2-D11P | XOR framing; fan status `15`; [issue #10](https://github.com/BenPru/novus300_Rs485/issues/10) | **Reception reported.** Recording replayed: TFT panel and level 2 detected from 2026.12.19b1. Writing untested. |
 | Novus 300 commissioned January 2019, **probably RD, not confirmed by type plate**; TFT no. 1 `ETA0036E31E`, master `SWZ0024B31A`, fan slave `SWZ0025B27A`, electric defroster `ST00064E26E`; no bypass/reheater/GHE; FTDI DSD TECH SH-U14 | CRC16; panel slot `04`, fan slave `08`, defroster `09`, free-slot poll `FF`; [issue #11](https://github.com/BenPru/novus300_Rs485/issues/11) | **Positive reception reported; all six captures replayed offline.** CRC16 beta 2026.11.26b1 fixes startup settings and selected automatic mode. **Stock mode writes do not work:** no slot `05`. Experimental external writes cause a full rebroadcast and ~15 s status sequence; not validated as harmless. |
 | Other Novus 300/450 **RD (redesign)** combinations, from serial range `15000-2`, with RD LED or TFT controls | Protocol/firmware compatibility not established for other combinations | **Untested**, not a negative result. Do not infer universal compatibility from the probable-RD example above. |
 
@@ -69,19 +78,13 @@ participant may later reassert it. Frost-setting changes are also not reliably
 reflected on the panel; HA's parameter display alone is not device readback.
 These limitations prevent a claim that all write functions are fully validated.
 
-**XOR write beta withdrawn:** release/tag **2026.11.28b2** were removed after
-a reported fan-slave communication fault following its write trial. The supplied
-photo/manual match LEDs 2/3/4/5/7: fan-slave communication error, not incompatible
-BUS versions. **No further write tests.** Install the strictly read-only replacement
-below; a saved b2 write opt-in cannot enable writing. The optional outstanding
-test is a passive capture around boost's natural expiry during normal panel use.
+**XOR write beta 2026.11.28b2 withdrawn:** it answered the master's poll as
+the panel (`02`) while the real panel answered too; the replies collided and the
+unit showed a fan-slave communication fault. Writing on XOR now works
+differently, as its own bus device; see
+[Write access via EWT-Klappe](#write-access-via-ewt-klappe-beta-tft-panel).
 
-**Separate betas:** [2026.11.30b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.30b1)
-is the read-only LED/XOR beta, adding experimental supply/extract, one-fan and
-boost feedback. All twelve issue #10 recordings replay successfully; stages
-1/2/3 and 7 during boost have labelled capture evidence. Unknown modes stay
-unknown; no airflow measurement or write support is inferred.
-[2026.11.26b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.26b1)
+**CRC16 beta:** [2026.11.26b1](https://github.com/BenPru/novus300_Rs485/releases/tag/2026.11.26b1)
 on `beta/crc16-rd` is the CRC16/TFT beta, not an XOR update. It separates selected
 mode (`0x29`) from applied mode (`0x27`), preserves boost as an overlay and
 decodes startup settings after `0x2A`–`0x2D`. Both raw mode values appear in
@@ -122,6 +125,105 @@ These are hardware/service distinctions,
 a bus firmware reading. Use the actual unit/board versions and a
 [passive diagnostic capture](docs/DIAGNOSTICS.md) to establish compatibility.
 
+## First-generation Novus (XOR bus)
+
+Novus 300 units up to serial number 14999 (service instructions V1.0) frame
+their bus traffic with an XOR checksum instead of CRC16. Select
+**Hardware / firmware profile → XOR** during setup, under **Reconfigure →
+Interface: RS-485 bus**, or under **Configure → General and unit settings**.
+Use **9600, 8N1**. The profile change reloads the integration.
+
+**Panel detection.** One `xor` profile covers the LED/button panel and the TFT
+panel. The integration recognises the panel from the bus within seconds, saves
+it and reloads once with the matching entities (diagnostics: `protocol.panel`,
+`panel_reason`, `panel_evidence`). The first decision needs three agreeing
+signs; a saved panel changes only after 20 contradicting ones.
+
+### What is read (both panels)
+
+- `switch.novus300_power`: run state. On the LED panel the run flag is 0 while
+  only one fan runs, so the state is then `unknown`, not off.
+- Operating time and fan operating time, the percentages of levels 1–3,
+  boost and away durations, bypass thresholds, fan imbalance per level
+- `sensor.novus300_filter_time_remaining`: the remaining filter time (the LED
+  panel's filter-change LED), precise to 3 minutes
+- `sensor.novus300_message`: `05` supply air too cold (frost stop) and the bus
+  faults 090–097 ("Busfehler Gerät X", with the device name). A bus fault also
+  raises a **repair issue** that explains the cause and how to clear it.
+- TFT panel: `select.novus300_ventilation_mode` (levels 1–3, boost, away,
+  automatic, standby)
+- LED panel: `sensor.novus300_xor_fan_stage` (1–7) and
+  `sensor.novus300_xor_operating_mode` (supply and extract, extract only,
+  supply only, boost)
+
+**Not on the XOR bus:** temperatures and the bypass flap state. Frame counts,
+the bus clock and the raw pages are in the diagnostics only.
+
+Every test run replays the local recordings: 54 from one TFT unit, one
+from a second TFT unit and 15 from an LED unit (both [issue #10](https://github.com/BenPru/novus300_Rs485/issues/10)).
+
+### Write access via EWT-Klappe (beta, TFT panel)
+
+Without write access the XOR profile is read-only: every write is refused
+before anything is sent.
+
+With the TFT panel, Home Assistant can join the bus as a regular device, the
+**EWT-Klappe** (ground heat exchanger damper, address `07`). The master then
+polls `07` and grants it write slots like any other device. Home Assistant
+never answers for another address and never answers before the master has
+shown that EWT-Klappe is ticked.
+
+![TFT panel, Information → Angeschlossene Geräte, EWT-Klappe not ticked yet](docs/images/xor-tft-connected-devices.jpeg)
+
+To enable it:
+
+1. **Configure → Write access via EWT-Klappe (beta)** → tick **Write via
+   EWT-Klappe** and save. The dialog shows the current status and refuses while
+   the bus shows no data or a fault, another device answers at `07`, or the
+   connection is a REAL_COM converter. **Enable anyway (07 check)** overrides
+   only the guess about who answers `07`.
+2. At the panel, tick **EWT-Klappe** in Setup. Home Assistant answers within a
+   few seconds.
+
+> [!WARNING]
+> Once EWT-Klappe is ticked, the unit expects `07` to answer.
+> - If Home Assistant is away for more than about 10 seconds (restart, update,
+>   crash), the unit shows **fault 097** and stops polling its fan modules.
+>   Untick EWT-Klappe at the panel to clear it at once, or switch the unit off
+>   at the mains for 30 seconds.
+> - After a **power cut**, the unit does not start until `07` answers.
+>
+> The optional keep-alive (`novus_v1_tool/novus_keepalive.py`, installed as a
+> service with `novus_v1_tool/deploy/install_keepalive.sh`) runs on an always-on
+> device (NAS, Raspberry Pi) with its own converter connection and answers `07`
+> only while Home Assistant does not. See
+> [novus_v1_tool/README.md](novus_v1_tool/README.md).
+
+With write access these work through `07`. Each write waits for the grant and
+is confirmed by the unit's own report of the new value:
+
+| What | Entity / place |
+|---|---|
+| Mode: levels 1–3, boost, away, automatic | `select.novus300_ventilation_mode`, `button.novus300_boost` |
+| Standby (off) | `switch.novus300_power` off |
+| Level percentages 1–3, boost and away durations | Configure → General and unit settings |
+| Fan imbalance per level (−50 to +50 %, whole percent) | Configure → General and unit settings |
+| Filter reset | `button.novus300_filter_reset`, `novus300bus.reset_filter` |
+| Clock | `novus300bus.sync_clock`, **Synchronize time daily** |
+
+**Not possible:** switching **on** (in standby the master does not poll `07`;
+switch on at the panel), the filter interval, and the frost threshold.
+
+**Switching off write access** returns to read-only: Home Assistant stops
+answering at `07`, EWT-Klappe stays ticked, and a running keep-alive takes over
+within about 5 seconds. To unregister `07` without a fault, press
+`button.novus300_ewt_untick` (**Unregister EWT-Klappe (07)**) first, or untick
+EWT-Klappe at the panel.
+
+The withdrawn 2026.11.28b2 answered as the panel (`02`) and collided with it.
+Writing as `07` uses an address no other device answers. The LED panel does
+not offer write access yet.
+
 ## Requirements
 
 - Home Assistant with HACS
@@ -136,11 +238,12 @@ a bus firmware reading. Use the actual unit/board versions and a
 > connection pinout, permitted cable length, and termination guidance in the
 > Paul documentation for the specific unit. CRC16 writes require the project's
 > bus-aware bridge with its command whitelist; a generic transparent TCP
-> converter is not an equivalent write scheduler. XOR remains read-only.
+> converter is not an equivalent write scheduler. XOR writes only through
+> [write access via EWT-Klappe](#write-access-via-ewt-klappe-beta-tft-panel).
 
 ## Install with HACS
 
-[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=BenPru&repository=novus300_Rs485&category=integration)
+[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=uw4&repository=novus300_Rs485&category=integration)
 [![Add integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=novus300bus)
 
 The first button opens this repository in HACS of your Home Assistant. Download
@@ -151,7 +254,7 @@ Alternatively, install and configure it manually:
 
 1. Open **HACS → Integrations**.
 2. Select the three-dot menu and choose **Custom repositories**.
-3. Add `https://github.com/BenPru/novus300_Rs485` with category
+3. Add `https://github.com/uw4/novus300_Rs485` with category
    **Integration**.
 4. Download the integration and restart Home Assistant.
 5. Go to **Settings → Devices & services → Add integration** and select
@@ -193,6 +296,13 @@ of the Home Assistant host.
 
 The TCP reader must either accept only one client or serialize access. A
 second concurrent connection can replace the Home Assistant connection.
+
+On the XOR bus a transparent network converter (for example Waveshare RS485
+TO POE ETH, TCP server, Transfer Protocol **None**, 9600 8N1) works for reading
+and writing. If the converter uses the ZLAN/Waveshare **REAL_COM** protocol
+instead, `socket://` detects and decodes it from the first bytes; writing is
+refused on a REAL_COM connection until its handling of `FA` bytes in sent data
+is verified.
 
 ## Fan without 0-10 V
 

@@ -17,6 +17,15 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .coordinator import NovusCoordinator
 from .protocol import MESSAGES
+from .xor_protocol import (
+    BUS_FAULT_PREFIX,
+    CAPTURE_CONFIRMED_STAGES,
+    FAN_STAGES,
+    OPERATING_MODES,
+    PANEL_LED,
+    PANEL_TFT,
+    bus_fault_text,
+)
 
 
 # message key -> (text, possible cause / action), after the Paul Novus 300 manual
@@ -74,6 +83,26 @@ def describe_status_event(event: dict[str, str], transient: bool = False) -> str
     if event["state"] == "unknown" and event.get("raw"):
         text = f"{text} (Wert {event['raw']})"
     return text
+
+
+def message_text(key: str) -> str:
+    """Return the text of a message key (XOR bus faults: "Busfehler Gerät X (name)")."""
+    if key.startswith(BUS_FAULT_PREFIX):
+        return bus_fault_text(int(key.removeprefix(BUS_FAULT_PREFIX)))
+    return MESSAGE_TEXTS.get(key, f"Meldung {key.removeprefix('code_')}")
+
+
+def message_hint(key: str) -> str:
+    """Return the possible cause / action of a message key."""
+    if key.startswith(BUS_FAULT_PREFIX):
+        hint = "Gerät antwortet nicht am Bus: Verbindung prüfen; Anlage 30 s vom Netz trennen"
+        if key == f"{BUS_FAULT_PREFIX}7":
+            hint += (
+                ". Bei angehakter EWT-Klappe für den Schreibzugang: Home Assistant oder der "
+                "Keep-alive war länger als 10 s weg; EWT-Klappe abhaken behebt es sofort"
+            )
+        return hint
+    return MESSAGE_INFO.get(key, ("", ""))[1]
 
 
 def describe_message(entry: dict[str, str | int]) -> str:
@@ -205,12 +234,70 @@ SENSORS = (
     ),
 )
 
+XOR_SENSORS = (
+    NovusSensorDescription(
+        "xor_fan_stage", "Selected fan stage (experimental)",
+    ),
+    NovusSensorDescription(
+        "xor_operating_mode", "Operating mode (experimental)",
+        device_class=SensorDeviceClass.ENUM,
+        options=tuple(OPERATING_MODES.values()),
+    ),
+    NovusSensorDescription(
+        "xor_frames_received", "XOR frames received",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    NovusSensorDescription(
+        "xor_clock", "Bus clock (experimental)",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    NovusSensorDescription(
+        "xor_last_page", "Last XOR data page",
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+)
+
+# XOR, both panels: regular counters, filter time left and the bypass thresholds.
+XOR_COMMON_SENSORS = (
+    *(
+        d for d in SENSORS
+        if d.key in ("message", "operating_time", "fan_operating_time", "filter_time_remaining")
+    ),
+    NovusSensorDescription(
+        "xor_bypass_upper_temperature", "Bypass upper threshold",
+        SensorDeviceClass.TEMPERATURE,
+        UnitOfTemperature.CELSIUS,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+    NovusSensorDescription(
+        "xor_bypass_lower_temperature", "Bypass lower threshold",
+        SensorDeviceClass.TEMPERATURE,
+        UnitOfTemperature.CELSIUS,
+        entity_category=EntityCategory.DIAGNOSTIC,
+    ),
+)
+# TFT panel: stage and mode are shown by the mode select.
+XOR_TFT_SENSORS = XOR_COMMON_SENSORS
+# LED panel: the 7-step stage and the air mode have no regular entity.
+XOR_LED_SENSORS = (
+    *(d for d in XOR_SENSORS if d.key in ("xor_fan_stage", "xor_operating_mode")),
+    *XOR_COMMON_SENSORS,
+)
+
 
 async def async_setup_entry(hass, entry, async_add_entities) -> None:
     """Set up Novus sensors."""
     coordinator: NovusCoordinator = entry.runtime_data
+    if not coordinator.read_only:
+        descriptions = SENSORS
+    elif coordinator.xor_panel == PANEL_LED:
+        descriptions = XOR_LED_SENSORS
+    elif coordinator.xor_panel == PANEL_TFT:
+        descriptions = XOR_TFT_SENSORS
+    else:
+        descriptions = XOR_COMMON_SENSORS  # panel not detected yet; reloaded once it is
     async_add_entities(
-        [NovusSensor(coordinator, description) for description in SENSORS]
+        [NovusSensor(coordinator, description) for description in descriptions]
     )
 
 
@@ -235,13 +322,7 @@ class NovusSensor(CoordinatorEntity[NovusCoordinator], SensorEntity, RestoreEnti
         self._attr_translation_key = description.key
         self._restored_value: float | None = None
         self.entity_id = f"sensor.novus300_{description.key}"
-        self._attr_device_info = {
-            "identifiers": {("novus300bus", "novus300")},
-            "name": "Paul Novus 300",
-            "manufacturer": "Paul",
-            "model": "Novus 300 (FOCUS250)",
-            "sw_version": "BUS 1.7.1",
-        }
+        self._attr_device_info = coordinator.device_info
 
     async def async_added_to_hass(self) -> None:
         """Restore duration readings until their next bus update."""
@@ -297,13 +378,17 @@ class NovusSensor(CoordinatorEntity[NovusCoordinator], SensorEntity, RestoreEnti
     def native_value(self) -> float | int | str | None:
         """Return the decoded register value."""
         value = self.coordinator.data.get(self._description.key)
+        if self._description.key == "xor_fan_stage":
+            return value if type(value) is int and value in FAN_STAGES else None
+        if self._description.key == "xor_operating_mode":
+            return value if value in OPERATING_MODES.values() else None
         if value is None:
             return self._restored_value
         if self._description.key == "message":
             transient = self.coordinator.transient_event()
             if transient is not None:
                 return describe_status_event(transient, True)
-            return MESSAGE_TEXTS.get(value, f"Meldung {value.removeprefix('code_')}")
+            return message_text(str(value))
         if self._description.key in (
             "operating_time",
             "fan_operating_time",
@@ -323,6 +408,8 @@ class NovusSensor(CoordinatorEntity[NovusCoordinator], SensorEntity, RestoreEnti
         """Return an icon matching the current operating state."""
         if self._description.key in TEMPERATURE_ICONS:
             return TEMPERATURE_ICONS[self._description.key]
+        if self._description.key in ("xor_fan_stage", "xor_operating_mode"):
+            return "mdi:fan"
         if self._description.key == "message":
             if self.coordinator.transient_event() is not None:
                 return "mdi:message-processing-outline"
@@ -343,13 +430,46 @@ class NovusSensor(CoordinatorEntity[NovusCoordinator], SensorEntity, RestoreEnti
     @property
     def extra_state_attributes(self) -> dict[str, float | int | str]:
         """Expose the message details and observed status changes."""
+        if self._description.key == "xor_fan_stage":
+            raw = self.coordinator.data.get("xor_fan_stage_raw")
+            mode = self.coordinator.data.get("xor_operating_mode")
+            attributes: dict[str, float | int | str] = {
+                "source": "04:00, data offset 12",
+                "interpretation": "Selected LED stage, not measured speed",
+                "mapping_status": (
+                    "capture_confirmed" if raw in CAPTURE_CONFIRMED_STAGES
+                    else "inferred" if raw in FAN_STAGES else "unmapped"
+                ),
+                "boost_status": (
+                    "active" if mode == "boost"
+                    else "inactive" if mode in OPERATING_MODES.values() else "unknown"
+                ),
+            }
+            if isinstance(raw, int):
+                attributes["raw_value"] = raw
+            return attributes
+        if self._description.key == "xor_operating_mode":
+            raw = self.coordinator.data.get("xor_operating_mode_raw")
+            attributes = {
+                "source": "04:00, data offset 13",
+                "interpretation": "Panel mode, not measured airflow",
+                "mapping_status": "capture_confirmed" if raw in OPERATING_MODES else "unmapped",
+            }
+            if isinstance(raw, int):
+                attributes["raw_value"] = raw
+            return attributes
+        if self._description.key == "xor_last_page":
+            return {
+                "format": "address:page (hex); data is raw, meaning unconfirmed",
+                "data": self.coordinator.data.get("xor_last_page_data", ""),
+            }
         if self._description.key == "message":
             attributes = {"code": self.coordinator.data.get("message_code")}
             time = self.coordinator.message_time()
             transient = self.coordinator.transient_event()
             if transient:
                 time = datetime.fromisoformat(transient["time"])
-            hint = MESSAGE_INFO.get(str(self.coordinator.data.get("message")), ("", ""))[1]
+            hint = message_hint(str(self.coordinator.data.get("message")))
             if hint:
                 attributes["hint"] = hint
             if time is not None:

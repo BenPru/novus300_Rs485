@@ -2,6 +2,85 @@
 
 Date-based versioning: `YEAR.MONTH.DAY`. Deutsch: [CHANGELOG.de.md](CHANGELOG.de.md)
 
+## 2026.12.19b1: first-generation Novus (XOR bus) for LED and TFT panels, write access via EWT-Klappe (beta), REAL_COM
+
+### Highlights
+- **One `xor` profile** for all XOR units (Novus up to serial number 14999), with the LED/button panel (issue #10) or the TFT panel. The panel is **detected from the bus** and saved; the integration then reloads once with the matching entities. The pre-release `xor_tft` profile is migrated to `xor` with the TFT panel saved.
+  - Detection signs: fan page `00` (TFT mode in byte 1 is not `03`; LED bytes 13/14 are not `01 01`), a clock mode other than `03`, or the TFT panel's record-00 write request `82 10`. Only "TFT stage 3" and "LED stage 1, supply and extract" look alike there; byte 15 tells them apart (`00` TFT, `01` LED; the same in all recordings and in the 2016 Arduino project paulFanSpeed). The first decision needs 3 agreeing and no contradicting signs; a saved panel is replaced only after 20 contradicting and no supporting signs. The fan slave's poll status is not used: a TFT unit in issue #10 sends `15` like the LED unit, which left the panel undecided and hid the write access option and the ventilation mode.
+- **Both panels** now get run state, operating/fan time, level percentages, boost/away minutes and the bypass thresholds (pages `10`, `20`, `f0` and the clock have the same layout).
+- **New for both panels: `sensor.novus300_filter_time_remaining`** (the LED panel's "Filterwechsel" LED). Unit `04` page `00` byte 3 is the whole filter days left (90 after a reset, 0 when due); bytes 10-11 count the run time since the filter reset in 3-minute steps (43200 = 90 days, capped). The sensor is precise to 3 minutes while page `10` byte 12 (90 on both units, probably the interval, not panel-confirmed) agrees with byte 3, else whole days. Confirmed by the LED unit's countdown from its reset on 21.11.2026 and the TFT unit's reset on 16.12.2026. Raw values in `xor_filter_days`, `xor_filter_runtime`, `xor_filter_interval_days`.
+- **TFT panel** maps onto the regular entities:
+  - `select.novus300_ventilation_mode` (state): unit `04` page `00` byte 1; 1-3 levels, 4 boost, 5 away/minimum, 6 automatic, 8 standby; the last manual level is the attribute `last_manual_level`
+  - `switch.novus300_power` (state, run state): clock bytes 8/9
+- **LED panel** keeps `sensor.novus300_xor_fan_stage` (1-7) and `sensor.novus300_xor_operating_mode`, and gains the power switch (run state). On the LED unit the run flag is 0 while only one fan runs, so it is shown as `unknown`, never `stopped`.
+- **Messages and bus faults, both panels:** `sensor.novus300_message` now also works on XOR, from clock byte 0: `05` supply air too cold (frost stop), 90 + X (`0x5a` + X) = bus fault: device X does not answer, shown as "Busfehler Gerät X" with the name in brackets where known (2 Bedienteil, 3 zweites Bedienteil, 4 Lüfterslave, 5 Defroster, 6 Heizregister, 7 EWT-Klappe), e.g. 097 = "Busfehler Gerät 7 (EWT-Klappe)". A communication fault also raises a **repair issue** with the cause and how to clear it; it disappears with the fault. Confirmed in the recordings (097 with EWT ticked and `07` silent, 093/095 from join tests, 094 on the LED unit, `05` frost stops). Diagnostics gain the fault, whether EWT-Klappe is ticked (panel record `a0` byte 1 = `02`, read only from frames the panel sent), seconds since each address was last polled, and poll replies seen per address (a reply from `07` means another device answers there).
+- **Quiet history:** the per-second sensors (XOR frames received, bus clock, last XOR page) are no longer created for either panel and are removed from the entity registry; frame counts, clock and clock drift stay in the diagnostics.
+- **Read-only without write access:** every write raises before anything is sent unless write access via EWT-Klappe is on (TFT panel, below). Not available on the bus: temperatures, bypass state.
+- **REAL_COM:** `socket://` connections detect the ZLAN/Waveshare REAL_COM protocol from the first bytes and decode it (`FA 01 01` header, `FA 00` escape, registration packet). Writes are refused on a REAL_COM connection until the converter's handling of `FA` in sent data is verified. Diagnostics gain a `transport` section.
+
+- **Write access via EWT-Klappe (beta, TFT panel only, off by default):** a new options dialog turns it on. It explains the procedure (enable, then tick EWT-Klappe at the panel) and the risk (Home Assistant away for more than about 10 s: fault 097, and with EWT-Klappe ticked the unit does not start after a power cut until `07` answers; the optional keep-alive avoids both), shows the current status, and refuses to enable while the bus shows no data, a bus fault, another device answering at `07`, or a REAL_COM converter. It also checks who answers `07` before enabling, from the master's polls over 30 s (another client of the same converter is never seen directly): the keep-alive is recognized by its check pause (a single repeated poll about every 5 s) and shown in the status; a responder that never pauses (another Home Assistant with write access, the GUI tool) blocks enabling. **"Enable anyway (07 check)"** overrides only this guess, for when it is wrong; replies seen on the bus, faults and the other limits still apply, and the box is not stored. Checked against the recordings: keep-alive alone in all 633 checks of a 6467 s recording, a steady GUI never taken for the keep-alive. Switching it off just returns to read-only: Home Assistant stops answering at `07` and EWT-Klappe stays ticked, so a keep-alive takes `07` over within about 5 s (tested on the unit 17.12.2026); without one, untick EWT-Klappe at the panel. Unregistering `07` is a separate action, the button `button.novus300_ewt_untick` ("Unregister EWT-Klappe (07)", created only with write access): it unticks EWT-Klappe from `07` as tested, writing the full record a0 as the master has it (page 00 of its dump to `07`, or its copy to the panel) with byte 1 = `00`; the master then drops `07` without a fault. The master sends record a0 to `07` only when `07` joins, so after a restart the button may ask to untick at the panel instead. With it on, the regular entities write through `07` (record 00 byte 9, as tested on the unit): `select.novus300_ventilation_mode` (levels 1-3, boost, away, automatic), the boost button (created only with write access), and `switch.novus300_power` **off** (standby, mode 8). Each write waits for the grant, the master's copy to the panel and then the unit's own report of the new mode or run state. **Switching on is not possible from Home Assistant:** in standby the master does not poll `07`; the switch says to switch on at the panel. Without write access the error now points to the option. Live-tested from `07` on 17.12.2026 and released with write access: the **fan levels 1-3 (supply %) and the boost and away durations** in "General and unit settings" (one-byte writes to record 30, changed values only; the filter interval is not writable on the XOR bus), the **filter reset** button and service (record 20 byte 4 bit 0; confirmed by the cleared run-time counter), and **clock synchronization** (service and the daily sync option): the full record 00 with byte 1 = `01`, as the panel sets the clock, built at the moment the master grants, with the unit's current mode and run state. **Fan imbalance per level (live-tested from `07` on 18.12.2026: level 1 8 → 9 → 8 %, panel and fan slave followed, no fault):** now read on both panels from record 30 bytes 4-9 (signed 16-bit little-endian, whole percent; matches the TFT panel's 8/14/14 % and the LED unit's 9/15/17 %) and, with write access, shown in "General and unit settings" (−50 to +50 %, step 1; blank until read). A changed imbalance goes as one two-byte write per level (`01 03 04 <33/35/37> <low> <high>`), so the value never passes through a wrong sign and no other byte is touched. The frost threshold (record 50) stays read-only: written from `07` it reached the panel and the fan slave but not the defroster.
+- **Groundwork for writing:** `xor_responder.py` is the EWT-Klappe at `07` as a state machine without I/O, ported from the tested GUI (`novus_bus.Session`). It answers polls (`07 01 00`) and acks pages to `07`, never answers the power-on scan, another address or anything before the master has shown that EWT-Klappe is ticked (a page to `07` or three polls outside the scan; a mains cycle needs a new join), and carries one write at a time: request flag `0x80 | ((page >> 1) & 0x78) | 07`, grant, data frame (full record or 1-15 bytes), repeated for up to 8 s while another client (the keep-alive handing back) answers first. The coordinator runs it in the reader thread (replies go out at once, not through Home Assistant's event loop) once writing is enabled. `async_write_xor(record, byte, data)` takes only whitelisted writes (mode, bypass upper threshold), refuses frames containing `FA` over REAL_COM, waits for the grant and confirms the write by the master's copy to the panel within 2 s. Our own frames read back by a USB RS485 adapter are dropped (once each; the network converter never echoes); a reply from another device at `07` stops the responder and blocks writing. Stopping the integration while joined logs that fault 097 follows unless the keep-alive runs.
+
+### Notes
+- **Every test run replays all local recordings** (`tests/test_recordings.py`): 54 captures of one TFT unit, one of a second TFT unit and the 15 LED recordings (both issue #10). Panel detection is never contradicted and right in every recording with at least 3 signs (the others are under 5000 bytes); framing loses at most 1 % of bytes; modes, stages and counters are plausible; the filter time counts down and agrees with the days byte; the labelled recordings show their labelled stages, modes and filter values. Recordings are not in Git; the tests read `NOVUS_CAPTURES` or `novus_v1_tool/captures` and are skipped without them.
+- The responder is tested against a simulated master, alone and next to the deployed keep-alive (a write gets through within 8 s while the keep-alive still answers first, at its 5 s probe), and dry-run over every GUI recording: it never answers a scan poll or another address, stays silent where EWT-Klappe was not ticked, and the 37 grants the master gave our GUI at `07` answer its requests (36 sent; the one power-on wake on the first poll after the scan is out of scope).
+- 216 offline tests pass (HA 2026.12.2, Python 3.14).
+
+## 2026.11.30b1 (XOR read-only replacement)
+
+### Highlights
+- **Withdraws 2026.11.28b2:** its experimental write attempt was followed by a reported fan-slave communication fault requiring a ventilation power cycle. The b2 release/tag have been removed; do not repeat write tests.
+- **XOR strictly read-only again:** write implementation, opt-in and control selects removed, not merely switched off. Previously saved `xor_allow_writes: true` cannot enable writing.
+- Retains the 2026.11.28b1 stage/mode/boost feedback and passive recording. CRC16 functionality is unchanged.
+- 86 offline tests pass, including write rejection with b2's old opt-in enabled; all twelve earlier captures replay successfully (64 chunk-size checks).
+
+### Evidence and remaining test
+- The attachment logs only the handshake request `01020292107d`, no grant or stage block. Received data ends about 146 ms after the logged send; the LED fault itself is not captured in the bus recording.
+- The panel photo and supplied manual table match LEDs 2/3/4/5/7: fan-slave communication error, not BUS-version incompatibility. They do not establish safe write timing or a bus fault-register mapping.
+- **Pending, optional and passive only:** record 120 seconds around boost's natural expiry during normal panel use. Start shortly before expiry, note LED change time, wait at least 125 seconds before downloading. No HA commands, resets or fault reproduction.
+- Install this replacement and restart **HA only**, retaining XOR. Remove leftover files when upgrading manually; see [instructions](docs/DIAGNOSTICS.md#xor-beta-20261130b1).
+
+## 2026.11.28b1 (XOR read-only beta)
+
+### Highlights
+- **New experimental operating-mode sensor:** supply and extract, extract only, supply only and boost, from the independently observed mode byte.
+- **Boost without guessing:** the stage sensor's `boost_status` uses the mode field, never stage 7 alone. Unknown values clear the mode instead of retaining a stale reading.
+- **More capture evidence:** stages 1/2/3 and 7 during boost are now capture-confirmed; all seven remain owner-confirmed against the LEDs.
+
+### Notes
+- `sensor.novus300_xor_operating_mode` includes raw-value/source attributes and English/German state translations. It reports panel mode, not measured airflow.
+- XOR writes, time synchronization, dump requests and 0-10 V output remain blocked; no unlock switch. CRC16 code and controls are unchanged from this branch's previous beta.
+- Separate from CRC16/TFT beta **2026.11.26b1**; stable/latest stays **2026.11.21**. No production installation or bridge changes.
+- **86 offline regression tests** pass, including read-only protections; all twelve issue #10 recordings replay at four chunk sizes (64 checks across 16 streams), preserving previous readings.
+- Install this version through HACS, retain the XOR profile and restart **HA only**. Existing captures need not be repeated; optional natural boost-expiry recording is the next useful check.
+- [Installation and capture instructions](docs/DIAGNOSTICS.md#xor-beta-20261128b1).
+
+## 2026.11.24b1 (beta)
+
+### Highlights
+- **XOR stages 1-7:** experimental selected-stage sensor; 1/2 capture-confirmed, 3-7 inferred and explicitly labelled.
+- **Targeted recordings:** step-by-step stage, boost and LED-button capture instructions in English/German.
+
+### Notes
+- Unknown stage bytes remain unknown with raw diagnostics; stage 7 does not imply boost.
+- XOR remains read-only: the observed block-transfer handshake is not yet a verified write implementation.
+- Stable 2026.11.21 and production installations are unchanged.
+- 83 offline regression tests and replay of all six issue #10 recordings pass.
+- [Install and record](docs/DIAGNOSTICS.md#xor-beta-20261124b1).
+
+## 2026.11.23b1 (beta)
+
+### Highlights
+- **Hardware/firmware profiles:** existing CRC16 reference and issue #10 XOR variant.
+- **Strictly read-only XOR:** checked framing, raw-page diagnostics and experimental bus clock; no controls, time sync, dumps or 0-10 V writes.
+- **Passive 120-second recording:** diagnostic button, bounded memory and JSON export through the existing connection.
+
+### Notes
+- Separate `beta/xor-read-only` branch; stable 2026.11.21 is unchanged.
+- Actual XOR hardware/firmware generation and temperature/stage mappings remain unconfirmed; no fallback identities or CRC16 cache are reused.
+- 80 offline regression tests and replay of all four issue #10 recordings pass. No production bus commands used.
+- [Installation and capture instructions](docs/DIAGNOSTICS.md#xor-beta-20261123b1).
+
 ## 2026.11.21
 
 ### Highlights

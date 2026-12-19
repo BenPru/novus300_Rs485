@@ -13,7 +13,15 @@ from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.typing import ConfigType
 
-from .const import DOMAIN
+from .const import (
+    CONF_HARDWARE_PROFILE,
+    CONF_XOR_PANEL,
+    DOMAIN,
+    LEGACY_PROFILE_XOR_TFT,
+    PROFILE_XOR,
+    XOR_REMOVED_SENSORS,
+    XOR_TFT_REMOVED_SENSORS,
+)
 from .coordinator import NovusCoordinator
 
 SUB_DEVICES = (
@@ -26,6 +34,17 @@ SUB_DEVICES = (
 def _register_sub_devices(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Create the connected components as sub-devices of the unit."""
     registry = dr.async_get(hass)
+    if entry.runtime_data.read_only:
+        for _, slug, _, _ in SUB_DEVICES:
+            device = registry.async_get_device(identifiers={(DOMAIN, f"novus300_{slug}")})
+            if device is not None and entry.entry_id in device.config_entries:
+                registry.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+        main = registry.async_get_device(identifiers={(DOMAIN, "novus300")})
+        if main is not None:
+            registry.async_update_device(
+                main.id, model="Novus 300 (XOR, experimental)", sw_version=None
+            )
+        return
     values = entry.runtime_data.data
     main = registry.async_get_device(identifiers={(DOMAIN, "novus300")})
     if main is None:
@@ -57,6 +76,16 @@ PLATFORMS = (
     Platform.SELECT,
     Platform.SWITCH,
 )
+
+def _platforms(coordinator: NovusCoordinator) -> tuple[Platform, ...]:
+    if coordinator.xor_tft:
+        # The regular entities; writes go through 07 with write access via EWT-Klappe
+        # (mode, standby, boost, filter reset, settings, clock) and raise without it.
+        return (Platform.SENSOR, Platform.BUTTON, Platform.SELECT, Platform.SWITCH)
+    if coordinator.read_only:
+        # XOR with the LED panel, or the panel not detected yet: run state switch only.
+        return (Platform.SENSOR, Platform.BUTTON, Platform.SWITCH)
+    return PLATFORMS
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -93,15 +122,20 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up the Novus integration from a config entry."""
+    _migrate_xor_tft_profile(hass, entry)
     config = {**entry.data, **entry.options}
     coordinator = NovusCoordinator(hass, config, entry.entry_id)
     entry.runtime_data = coordinator
+    if coordinator.read_only:
+        coordinator.on_xor_panel_detected = lambda panel: _save_xor_panel(hass, entry, panel)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
     await coordinator.async_start()
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    await hass.config_entries.async_forward_entry_setups(entry, _platforms(coordinator))
     _register_sub_devices(hass, entry)
     _sync_bypass_entity(hass, entry)
     _remove_obsolete_entities(hass)
+    if coordinator.read_only:
+        _remove_xor_noise(hass, coordinator.xor_tft)
     entry.async_on_unload(
         coordinator.async_add_listener(lambda: _register_sub_devices(hass, entry))
     )
@@ -112,6 +146,37 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         coordinator.async_add_listener(lambda: _sync_settings_to_options(hass, entry))
     )
     return True
+
+
+def _migrate_xor_tft_profile(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Replace the pre-release "xor_tft" profile by "xor" with the TFT panel saved."""
+    if LEGACY_PROFILE_XOR_TFT not in (
+        entry.data.get(CONF_HARDWARE_PROFILE),
+        entry.options.get(CONF_HARDWARE_PROFILE),
+    ):
+        return
+    data = {**entry.data, CONF_XOR_PANEL: "tft"}
+    options = dict(entry.options)
+    for target in (data, options):
+        if target.get(CONF_HARDWARE_PROFILE) == LEGACY_PROFILE_XOR_TFT:
+            target[CONF_HARDWARE_PROFILE] = PROFILE_XOR
+    hass.config_entries.async_update_entry(entry, data=data, options=options)
+
+
+def _save_xor_panel(hass: HomeAssistant, entry: ConfigEntry, panel: str) -> None:
+    """Keep the detected XOR panel; the update listener reloads with its entities."""
+    if entry.data.get(CONF_XOR_PANEL) != panel:
+        hass.config_entries.async_update_entry(
+            entry, data={**entry.data, CONF_XOR_PANEL: panel}
+        )
+
+
+def _remove_xor_noise(hass: HomeAssistant, tft: bool) -> None:
+    """Drop XOR beta sensors that are diagnostics only, or shown by the mode select (TFT)."""
+    registry = er.async_get(hass)
+    for key in XOR_TFT_REMOVED_SENSORS if tft else XOR_REMOVED_SENSORS:
+        if entity_id := registry.async_get_entity_id("sensor", DOMAIN, f"novus300bus_{key}"):
+            registry.async_remove(entity_id)
 
 
 def _remove_obsolete_entities(hass: HomeAssistant) -> None:
@@ -174,7 +239,7 @@ async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> Non
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload the Novus integration."""
-    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, _platforms(entry.runtime_data))
     if unloaded:
         await entry.runtime_data.async_stop()
     return unloaded

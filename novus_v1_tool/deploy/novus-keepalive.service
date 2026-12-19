@@ -1,0 +1,17 @@
+# systemd unit for the 07 keep-alive (installed by deploy/install_keepalive.sh)
+[Unit]
+Description=Novus 300 XOR bus keep-alive for 07 (EWT-Klappe)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@DIR@
+# Dry run first: add --send only after the dry run looked right (see README)
+ExecStart=/usr/bin/python3 -u @DIR@/novus_keepalive.py 192.168.178.15 4196 @SEND@
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -13,6 +13,11 @@ from homeassistant.helpers import selector
 
 from .protocol import PARAMETER_LIMITS, bypass_is_present
 from .const import (
+    CONF_HARDWARE_PROFILE,
+    CONF_XOR_WRITE,
+    DEFAULT_HARDWARE_PROFILE,
+    HARDWARE_PROFILES,
+    XOR_PROFILES,
     CONF_AWAY_DURATION_MINUTES,
     CONF_BAUDRATE,
     CONF_DAILY_TIME_SYNC,
@@ -78,6 +83,15 @@ PERCENTAGE_KEYS = (
     CONF_FAN_LEVEL_2_PERCENTAGE,
     CONF_FAN_LEVEL_3_PERCENTAGE,
 )
+
+def _profile_selector() -> selector.SelectSelector:
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=list(HARDWARE_PROFILES),
+            translation_key="hardware_profile",
+            mode=selector.SelectSelectorMode.DROPDOWN,
+        )
+    )
 
 
 # field -> (register, bit mask or None, {option: (value, de, en)})
@@ -194,6 +208,9 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         schema = vol.Schema(
             {
+                vol.Required(
+                    CONF_HARDWARE_PROFILE, default=DEFAULT_HARDWARE_PROFILE
+                ): _profile_selector(),
                 vol.Required(CONF_SERIAL_PORT, default=DEFAULT_SERIAL_PORT): str,
                 vol.Required(CONF_BAUDRATE, default=DEFAULT_BAUDRATE): vol.All(
                     vol.Coerce(int), vol.Range(min=1)
@@ -214,7 +231,12 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     ) -> FlowResult:
         """Offer the two interface settings as a menu."""
         return self.async_show_menu(
-            step_id="reconfigure", menu_options=["bus", "fan_control"]
+            step_id="reconfigure",
+            menu_options=(
+                ["bus"]
+                if self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) in XOR_PROFILES
+                else ["bus", "fan_control"]
+            ),
         )
 
     def _current(self, key: str, default: str | int | bool) -> str | int | bool:
@@ -242,6 +264,10 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema(
                 {
                     vol.Required(
+                        CONF_HARDWARE_PROFILE,
+                        default=self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE),
+                    ): _profile_selector(),
+                    vol.Required(
                         CONF_SERIAL_PORT,
                         default=self._current(CONF_SERIAL_PORT, DEFAULT_SERIAL_PORT),
                     ): str,
@@ -266,6 +292,8 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, str | int | bool] | None = None
     ) -> FlowResult:
         """Configure the optional 0-10 V fan control."""
+        if self._current(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) in XOR_PROFILES:
+            return self.async_abort(reason="read_only")
         if user_input is not None:
             return self._store(user_input)
         return self.async_show_form(
@@ -312,6 +340,9 @@ class NovusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return NovusOptionsFlow(config_entry)
 
 
+XOR_WRITE_FORCE = "xor_write_force"  # dialog only: enable although 07 seems answered
+
+
 class NovusOptionsFlow(config_entries.OptionsFlow):
     _dialog = "plant"
 
@@ -324,6 +355,30 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
     def _source_text(self, missing: list[str]) -> str:
         """Describe whether the shown settings were read from the unit."""
         german = self.hass.config.language.startswith("de")
+        if self._read_only and self._xor_writable:
+            return (
+                "XOR mit Schreibzugang über EWT-Klappe: Lüfterstufen mit Disbalance (ganze "
+                "Prozent), Stoßlüftungs- und Abwesenheitszeit werden aus der Anlage gelesen und "
+                "beim Speichern über Adresse 07 geschrieben (nur geänderte Werte). Das "
+                "Filterintervall ist auf dem XOR-Bus nicht schreibbar."
+                if german else
+                "XOR with write access via EWT-Klappe: fan levels with imbalance (whole "
+                "percent), boost and away durations are read from the unit and written through "
+                "address 07 on saving (changed values only). The filter interval cannot be "
+                "written on the XOR bus."
+            )
+        if self._read_only:
+            return (
+                "XOR-Beta: nur passives Lesen. Hardware-/Firmwareversion noch unbekannt. "
+                "Keine Steuerung, Uhrzeitsynchronisation oder Registerabfragen. "
+                "Für eine Diagnose am Gerät '120 Sekunden passiv aufzeichnen' drücken, "
+                "danach die Diagnose herunterladen."
+                if german else
+                "XOR beta: passive reading only. Actual hardware/firmware version still unknown. "
+                "No controls, clock synchronization or register requests. "
+                "For diagnostics, press 'Record 120 seconds (passive)' on the device, "
+                "then download diagnostics."
+            )
         if not missing:
             return (
                 "Stufen, Disbalance und Zeiten wurden aus der Anlage gelesen."
@@ -357,8 +412,141 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
         """Offer the settings groups as a menu."""
         return self.async_show_menu(
             step_id="init",
-            menu_options=["general", "plant", "bypass", "advanced"],
+            menu_options=(
+                (["general", "xor_write"] if self._xor_tft else ["general"])
+                if self._read_only else ["general", "plant", "bypass", "advanced"]
+            ),
         )
+
+    @property
+    def _xor_tft(self) -> bool:
+        coordinator = getattr(self._config_entry, "runtime_data", None)
+        return bool(coordinator is not None and coordinator.xor_tft)
+
+    @property
+    def _xor_writable(self) -> bool:
+        coordinator = getattr(self._config_entry, "runtime_data", None)
+        return bool(coordinator is not None and coordinator.xor_write_enabled)
+
+    def _xor_settings_fields(self, user_input=None) -> dict:
+        """XOR with write access: the record-30 settings and the daily clock sync."""
+        fields: dict = {
+            vol.Required(
+                CONF_DAILY_TIME_SYNC,
+                default=self._value(CONF_DAILY_TIME_SYNC, DEFAULT_DAILY_TIME_SYNC),
+            ): bool,
+        }
+        unit = self._unit()
+        for level, key in enumerate(PERCENTAGE_KEYS, start=1):
+            current = int(
+                user_input[key] if user_input and key in user_input else self._value(key, 0)
+            )
+            level_fields = {vol.Required(key, default=current): _percentage_selector()}
+            imbalance_key = FAN_IMBALANCE_KEYS[level - 1]
+            imbalance = (
+                user_input[imbalance_key] if user_input and imbalance_key in user_input
+                else unit.get(imbalance_key)
+            )
+            # Only the value read from the unit: never a stored CRC16 value or a default.
+            marker = (
+                vol.Optional(imbalance_key, default=int(imbalance))
+                if isinstance(imbalance, int | float) and not isinstance(imbalance, bool)
+                else vol.Optional(imbalance_key)
+            )
+            level_fields[marker] = selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=-50, max=50, step=1,
+                    mode=selector.NumberSelectorMode.BOX, unit_of_measurement="%",
+                )
+            )
+            fields.update([self._section_field(f"fan_level_{level}", level_fields, required=True)])
+        for key in (CONF_BOOST_DURATION_MINUTES, CONF_AWAY_DURATION_MINUTES):
+            current = int(
+                user_input[key] if user_input and key in user_input else self._value(key, 0)
+            )
+            fields[vol.Required(key, default=str(current))] = _setting_selector(key, current)
+        return fields
+
+    async def _async_save_xor_settings(self, user_input: dict) -> FlowResult:
+        """Check, write the changed record-30 settings through 07, then save."""
+        values = self._flatten_sections(
+            user_input, (f"fan_level_{level}" for level in range(1, 4))
+        )
+        settings: dict[str, int | float] = {
+            key: int(values[key])
+            for key in (*PERCENTAGE_KEYS, CONF_BOOST_DURATION_MINUTES, CONF_AWAY_DURATION_MINUTES)
+            if key in values
+        }
+        errors: dict[str, str] = {}
+        for key in FAN_IMBALANCE_KEYS:
+            value = values.get(key)
+            if value is None:
+                continue  # unknown and not entered: not written
+            if value != int(value) or not -50 <= value <= 50:
+                errors["base"] = "invalid_xor_imbalance"
+            else:
+                settings[key] = float(int(value))
+        levels = [settings.get(key) for key in PERCENTAGE_KEYS]
+        if not errors and (
+            None in levels or not 17 <= levels[0] < levels[1] < levels[2] <= 100
+        ):
+            errors["base"] = "levels_order"
+        if not errors:
+            coordinator = self._config_entry.runtime_data
+            try:
+                await coordinator.async_write_settings(settings)
+            except HomeAssistantError as err:
+                LOGGER.warning("Unable to write settings to the Novus: %s", err)
+                errors["base"] = "write_failed"
+        if errors:
+            return self.async_show_form(
+                step_id="general",
+                data_schema=self._general_schema(values),
+                errors=errors,
+                description_placeholders={"source": self._source_text([])},
+            )
+        return self._save({
+            CONF_HARDWARE_PROFILE: values[CONF_HARDWARE_PROFILE],
+            CONF_DAILY_TIME_SYNC: bool(values.get(CONF_DAILY_TIME_SYNC, DEFAULT_DAILY_TIME_SYNC)),
+            **settings,
+        })
+
+    async def async_step_xor_write(
+        self, user_input: dict[str, bool] | None = None
+    ) -> FlowResult:
+        """Enable or disable writing via EWT-Klappe (07), XOR with the TFT panel."""
+        coordinator = getattr(self._config_entry, "runtime_data", None)
+        if coordinator is None or not coordinator.xor_tft:
+            return self.async_abort(reason="not_loaded")
+        german = self._german()
+        enabled = bool(self._value(CONF_XOR_WRITE, False))
+        errors: dict[str, str] = {}
+        status = coordinator.xor_write_status(german)
+        if user_input is not None:
+            wanted = bool(user_input[CONF_XOR_WRITE])
+            if wanted and not enabled:
+                # "Enable anyway" overrides only the guess who answers 07; never stored.
+                force = bool(user_input.get(XOR_WRITE_FORCE, False))
+                problems = coordinator.xor_write_problems(german, force=force)
+                if not problems:
+                    return self._save({CONF_XOR_WRITE: True})
+                errors["base"] = "xor_write_blocked"
+                status = " ".join(problems)
+            else:
+                return self._save({CONF_XOR_WRITE: wanted})
+        fields = {vol.Required(CONF_XOR_WRITE, default=enabled): bool}
+        if not enabled:
+            fields[vol.Optional(XOR_WRITE_FORCE, default=False)] = bool
+        return self.async_show_form(
+            step_id="xor_write",
+            data_schema=vol.Schema(fields),
+            errors=errors,
+            description_placeholders={"status": status},
+        )
+
+    @property
+    def _read_only(self) -> bool:
+        return self._value(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE) in XOR_PROFILES
 
     def _save(self, user_input: dict[str, str | int | bool]) -> FlowResult:
         """Store one dialog's values without dropping the other dialogs' options."""
@@ -391,6 +579,17 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
         """Configure the bus and the unit's settings."""
         errors: dict[str, str] = {}
         if user_input is not None:
+            profile = user_input.get(
+                CONF_HARDWARE_PROFILE,
+                self._value(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE),
+            )
+            if profile not in HARDWARE_PROFILES:
+                raise HomeAssistantError(f"Unknown Novus hardware profile: {profile}")
+            unchanged = profile == self._value(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE)
+            if self._read_only and unchanged and self._xor_writable:
+                return await self._async_save_xor_settings(user_input)
+            if self._read_only or not unchanged:
+                return self._save({CONF_HARDWARE_PROFILE: profile})
             user_input = self._flatten_sections(
                 user_input, (f"fan_level_{level}" for level in range(1, 4))
             )
@@ -457,10 +656,20 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
     def _general_schema(self, user_input=None) -> vol.Schema:
         fields: dict = {
             vol.Required(
+                CONF_HARDWARE_PROFILE,
+                default=self._value(CONF_HARDWARE_PROFILE, DEFAULT_HARDWARE_PROFILE),
+            ): _profile_selector(),
+        }
+        if self._read_only:
+            if self._xor_writable:
+                fields.update(self._xor_settings_fields(user_input))
+            return vol.Schema(fields)
+        fields.update({
+            vol.Required(
                 CONF_DAILY_TIME_SYNC,
                 default=self._value(CONF_DAILY_TIME_SYNC, DEFAULT_DAILY_TIME_SYNC),
             ): bool,
-        }
+        })
         interval = (
             user_input.get(CONF_FILTER_INTERVAL_DAYS)
             if user_input and CONF_FILTER_INTERVAL_DAYS in user_input
@@ -544,6 +753,8 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
 
     async def _gate(self) -> FlowResult:
         """Explain missing unit values before the dialog opens."""
+        if self._read_only:
+            return self.async_abort(reason="read_only")
         boot, panel = self._missing()
         if not boot and not panel:
             return await self._open_dialog()
@@ -608,6 +819,8 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_missing_restart(self, user_input=None) -> FlowResult:
         """Power-cycle the unit so it re-sends its start-up parameters, then wait."""
+        if self._read_only:
+            return self.async_abort(reason="read_only")
         coordinator = getattr(self._config_entry, "runtime_data", None)
         if coordinator is not None:
             try:
@@ -720,6 +933,8 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_plant_form(self, user_input=None) -> FlowResult:
         """Automatic mode, frost protection, reheating and installation types."""
+        if self._read_only:
+            return self.async_abort(reason="read_only")
         data = self._unit()
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -754,6 +969,8 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
 
         Installation changes require a known unit word so unrelated flags survive.
         """
+        if self._read_only:
+            return self.async_abort(reason="read_only")
         data = self._unit()
         word = data.get("param_1b")
         known = bypass_is_present(word) is not None
@@ -812,6 +1029,8 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
         )
 
     async def _threshold_form(self, step_id, regs, user_input) -> FlowResult:
+        if self._read_only:
+            return self.async_abort(reason="read_only")
         data = self._unit()
         errors: dict[str, str] = {}
         if user_input is not None:
@@ -837,6 +1056,8 @@ class NovusOptionsFlow(config_entries.OptionsFlow):
 
     async def async_step_summer_settings(self, user_input=None) -> FlowResult:
         """Summer ventilation without bypass (shares registers with the bypass)."""
+        if self._read_only:
+            return self.async_abort(reason="read_only")
         word = self._unit().get("param_1b")
         if word is None or not word & 0x80:
             return self._save({})

@@ -1,14 +1,24 @@
 {
+  "selector": {
+    "hardware_profile": {
+      "options": {
+        "crc16": "CRC16 - Referenzanlage (TFT ETA0036E29A)",
+        "xor": "XOR - Novus bis Serien-Nr. 14999, LED- oder TFT-Bedienteil (automatisch erkannt; nur lesend)"
+      }
+    }
+  },
   "config": {
     "step": {
       "user": {
         "data": {
+          "hardware_profile": "Hardware-/Firmwareprofil",
           "serial_port": "Serielles Gerät",
           "baudrate": "Baudrate",
           "parity": "Parität",
           "dynamic_bus_addresses": "Dynamische Bus-Adressen akzeptieren (experimentell)"
         },
         "data_description": {
+          "hardware_profile": "Nach bestätigtem Protokoll wählen, nicht nach vermuteter Firmwaregeneration. XOR sperrt alle Geräteschreibzugriffe einschließlich Uhrzeitsynchronisation und optionaler 0-10-V-Steuerung. Dynamische Busadressen gelten nur für CRC16.",
           "dynamic_bus_addresses": "Akzeptiert zusätzlich CRC-gültige Empfangsframes mit einem anderen ersten Headerbyte als 00/01. Das zweite Headerbyte ist bereits uneingeschränkt. Ändert weder Schreibziele noch Bus-Timing und ordnet Adressen keinen Geräten zu."
         }
       },
@@ -23,12 +33,14 @@
         "title": "Schnittstelle: RS-485-Bus",
         "description": "Wie Home Assistant den RS-485-Bus der Novus erreicht.\n\n**Serielles Gerät / Bridge-URL:** ein lokales Gerät wie `/dev/ttyUSB0` oder `/dev/ttyNovus300`, oder eine Netzwerk-Bridge wie `socket://10.0.17.45:9700`, die den seriellen Bus über TCP weiterreicht. Eine Bridge bedient immer nur einen Client.\n\n**Baudrate:** Der Novus-Bus läuft mit 9600.\n\n**Parität:** `none` bei einer Bridge oder einem Adapter, der das Adressbit selbst behandelt, `mark` bei einem einfachen RS-485-Adapter direkt am Bus.\n\nDie Integration wird danach automatisch neu geladen.",
         "data": {
+          "hardware_profile": "Hardware-/Firmwareprofil",
           "serial_port": "Serielles Gerät / Bridge-URL",
           "baudrate": "Baudrate",
           "parity": "Parität",
           "dynamic_bus_addresses": "Dynamische Bus-Adressen akzeptieren (experimentell)"
         },
         "data_description": {
+          "hardware_profile": "Nach bestätigtem Protokoll wählen, nicht nach vermuteter Firmwaregeneration. XOR sperrt alle Geräteschreibzugriffe einschließlich Uhrzeitsynchronisation und optionaler 0-10-V-Steuerung. Dynamische Busadressen gelten nur für CRC16.",
           "dynamic_bus_addresses": "Akzeptiert zusätzlich CRC-gültige Empfangsframes mit einem anderen ersten Headerbyte als 00/01. Das zweite Headerbyte ist bereits uneingeschränkt. Ändert weder Schreibziele noch Bus-Timing und ordnet Adressen keinen Geräten zu."
         }
       },
@@ -45,6 +57,7 @@
       }
     },
     "abort": {
+      "read_only": "Das XOR-Profil ist nur lesend. Die optionale 0-10-V-Lüftersteuerung ist gesperrt.",
       "reconfigure_successful": "Gespeichert, die Integration wird neu geladen."
     }
   },
@@ -56,12 +69,14 @@
           "general": "Allgemein und Anlageneinstellungen",
           "plant": "Anlagenparameter",
           "bypass": "Bypass und Sommerlüftung",
-          "advanced": "Erweitert: Parameterblock (nur lesen)"
+          "advanced": "Erweitert: Parameterblock (nur lesen)",
+          "xor_write": "Schreibzugang über EWT-Klappe (Beta)"
         }
       },
       "general": {
         "title": "Allgemein und Anlageneinstellungen",
         "data": {
+          "hardware_profile": "Hardware-/Firmwareprofil",
           "daily_time_sync": "Uhrzeit täglich synchronisieren",
           "boost_duration_minutes": "Dauer Stoßlüftung",
           "away_duration_minutes": "Abwesend: Lüftungszeit (min/h)",
@@ -69,7 +84,7 @@
           "filter_interval_days": "Filterintervall",
           "automatic": "Automatik-Modus"
         },
-        "description": "{source}",
+        "description": "{source}\n\nEin Profilwechsel speichert nur die Profilauswahl und lädt die Integration neu; andere Änderungen dieses Formulars werden dabei ignoriert. XOR ist nur lesend, außer mit Schreibzugang über EWT-Klappe (TFT-Bedienteil). CRC16 nur bei bestätigter CRC16-Anlage auswählen.",
         "sections": {
           "fan_level_1": {
             "name": "Lüftungsstufe 1",
@@ -179,7 +194,22 @@
           "missing_recheck": "Erneut prüfen",
           "missing_open": "Trotzdem öffnen"
         }
+      },
+      "xor_write": {
+        "title": "Schreibzugang über EWT-Klappe (Beta)",
+        "description": "Home Assistant antwortet am Novus-Bus als EWT-Klappe (Adresse 07) und kann dann schreiben, z. B. den Modus umschalten. Nur mit TFT-Bedienteil.\n\n1. Hier einschalten und speichern.\n2. Am Bedienteil unter Setup die EWT-Klappe anhaken. Home Assistant antwortet nach wenigen Sekunden.\n\n**Wichtig:** Ist Home Assistant länger als etwa 10 Sekunden weg (Neustart, Update, Absturz), zeigt die Novus Fehler 097 und fragt ihre Lüftermodule nicht mehr ab. Beheben: EWT-Klappe am Bedienteil abhaken (sofort) oder die Anlage 30 Sekunden vom Netz trennen. Mit angehakter EWT-Klappe startet die Anlage nach einem Stromausfall außerdem erst, wenn Adresse 07 antwortet.\n\nBeides vermeidet der optionale Keep-alive (`novus_keepalive.py`) auf einem Gerät, das immer läuft (NAS, Raspberry Pi). Er antwortet an 07 nur, solange Home Assistant es nicht tut.\n\nAusschalten kehrt zu nur lesen zurück: Home Assistant antwortet nicht mehr an 07, die EWT-Klappe bleibt angehakt (der Keep-alive übernimmt, oder EWT-Klappe am Bedienteil abhaken). Um 07 stattdessen abzumelden, vorher \"EWT-Klappe (07) abmelden\" drücken: Home Assistant hakt sie ab, die Anlage zeigt keinen Fehler.\n\nStatus: {status}",
+        "data": {
+          "xor_write": "Über EWT-Klappe schreiben",
+          "xor_write_force": "Trotzdem einschalten (07-Prüfung)"
+        },
+        "data_description": {
+          "xor_write_force": "Nur wenn klar ist, wer an 07 antwortet: übergeht die Prüfung, dass 07 nicht schon von einem anderen Home Assistant oder dem GUI-Werkzeug beantwortet wird. Am Bus gesehene Antworten, Fehler und die anderen Grenzen gelten weiter."
+        }
       }
+    },
+    "abort": {
+      "read_only": "Das XOR-Hardware-/Firmwareprofil ist nur lesend; Anlagenkonfiguration und Anlagenneustart sind gesperrt.",
+      "not_loaded": "Nicht mit dem Bus verbunden."
     },
     "error": {
       "levels_order": "Es muss gelten: 17 % ≤ Stufe 1 < Stufe 2 < Stufe 3 ≤ 100 %.",
@@ -187,7 +217,9 @@
       "write_failed": "Schreiben in die Anlage fehlgeschlagen.",
       "invalid_number": "Wert mit einer Nachkommastelle im zulässigen Bereich eingeben (Hysterese in 0,5-Schritten).",
       "invalid_imbalance": "Prozentwert von -50 bis 50 in 0,5er-Schritten eingeben.",
-      "configuration_unknown": "Die Anlagenkonfiguration wurde noch nicht empfangen. Zuerst am Bedienteil die Bypass-Seite öffnen."
+      "invalid_xor_imbalance": "Ganzen Prozentwert von -50 bis 50 eingeben (XOR-Bus).",
+      "configuration_unknown": "Die Anlagenkonfiguration wurde noch nicht empfangen. Zuerst am Bedienteil die Bypass-Seite öffnen.",
+      "xor_write_blocked": "Schreiben lässt sich gerade nicht einschalten; siehe Status unten."
     }
   },
   "entity": {
@@ -205,6 +237,33 @@
       }
     },
     "sensor": {
+      "xor_fan_stage": {
+        "name": "Gewählte Lüfterstufe (experimentell)"
+      },
+      "xor_frames_received": {
+        "name": "Empfangene XOR-Telegramme"
+      },
+      "xor_operating_mode": {
+        "name": "Betriebsart (experimentell)",
+        "state": {
+          "supply_extract": "Zu- und Abluft",
+          "extract_only": "Nur Abluft",
+          "supply_only": "Nur Zuluft",
+          "boost": "Stoßlüftung"
+        }
+      },
+      "xor_bypass_upper_temperature": {
+        "name": "Bypass obere Schwelle"
+      },
+      "xor_bypass_lower_temperature": {
+        "name": "Bypass untere Schwelle"
+      },
+      "xor_clock": {
+        "name": "Busuhr (experimentell)"
+      },
+      "xor_last_page": {
+        "name": "Zuletzt geänderte XOR-Datenseite"
+      },
       "supply_air_temperature": {
         "name": "2 Zuluft Temperatur Räume"
       },
@@ -259,11 +318,17 @@
       }
     },
     "button": {
+      "passive_recording": {
+        "name": "120 Sekunden passiv aufzeichnen"
+      },
       "boost": {
         "name": "Stoßlüftung"
       },
       "filter_reset": {
         "name": "Filterlaufzeit zurücksetzen"
+      },
+      "ewt_untick": {
+        "name": "EWT-Klappe (07) abmelden"
       },
       "request_dump": {
         "name": "Alle Werte neu anfordern"
@@ -278,6 +343,12 @@
     "reset_filter": {
       "name": "Filterlaufzeit zurücksetzen",
       "description": "Startet die Filterlaufzeit mit dem eingestellten Intervall neu."
+    }
+  },
+  "issues": {
+    "xor_comm_fault": {
+      "title": "Novus Busfehler {code}: Gerät {device}",
+      "description": "Die Novus zeigt Meldung {code}: sie erwartet Gerät {device} am Bus, aber es antwortet nicht. Der Master fragt die Lüftermodule dann nicht mehr ab.\n\nBei 097 mit angehakter EWT-Klappe für den Schreibzugang: Home Assistant (oder der Keep-alive) war länger als etwa 10 Sekunden weg. Zum Beheben die EWT-Klappe am Bedienteil abhaken (behebt es sofort) oder die Anlage 30 Sekunden vom Netz trennen. Vermeiden lässt es sich mit dem optionalen Keep-alive.\n\nDiese Meldung verschwindet, sobald die Anlage keinen Fehler mehr meldet."
     }
   }
 }

@@ -2,6 +2,121 @@
 
 [Deutsch](DIAGNOSTICS.de.md)
 
+<a id="xor-beta-20261123b1"></a>
+<a id="xor-beta-20261124b1"></a>
+<a id="xor-beta-20261128b1"></a>
+<a id="xor-beta-20261128b2"></a>
+<a id="xor-beta-20261130b1"></a>
+
+<a id="xor-profile"></a>
+
+## First-generation Novus (XOR bus)
+
+Units up to serial number 14999 use the XOR-checksummed bus. What the **XOR**
+profile reads, the panel detection and **write access via EWT-Klappe (beta,
+TFT panel)** are described in the
+[README](../README.md#first-generation-novus-xor-bus).
+
+The withdrawn **2026.11.28b2** answered the master's poll as the panel (`02`)
+while the real panel answered too; the replies collided and the unit showed a
+fan-slave communication fault, cleared only by a mains reset. Writing on XOR
+now answers only as the EWT-Klappe (`07`) and is off by default. 2026.11.30b1
+and later never write without that option.
+
+### Install and select the profile
+
+1. Back up Home Assistant and the existing integration files.
+2. Install the integration version through HACS and restart **Home Assistant**,
+   not the ventilation unit.
+3. Open **Settings > Devices & services > Paul Novus 300 RS-485 Bus > Configure
+   > General and unit settings** and set **Hardware / firmware profile > XOR**.
+   Save. The same selector is in **Reconfigure > Interface: RS-485 bus** and
+   initial setup. A profile change saves only the selection, ignores other
+   edits in that submission and reloads the integration.
+4. Use **9600, 8N1**; with a network converter, TCP Server and Transfer
+   Protocol None (REAL_COM is detected but blocks writing). The
+   dynamic-address option applies only to CRC16. Do not select CRC16 on an XOR
+   unit.
+
+The panel (LED or TFT) is detected within seconds and saved (diagnostics:
+`protocol.panel`, `panel_reason`, `panel_evidence`); the integration then
+reloads once with the entities for that panel.
+
+### Record without sending any command
+
+On the integration's **device page**, under **Diagnostic**, press
+**Record 120 seconds (passive)** once. It uses the already-open receive connection
+and sends **no commands**, including no register dump. Wait at least 125 seconds,
+then download integration diagnostics as described below. An ongoing recording
+cannot be overwritten; after downloading it, press again for a new one.
+
+The JSON's `passive_recording` contains UTC timestamps, exact byte order, byte
+count and status (`recording`, `complete` or `truncated`; initially `not_started`).
+Tiny reads are combined into approximately 100 ms chunks; timestamps identify
+each chunk's first read, not individual byte arrival times. Limits are 120 seconds,
+1 MiB or 2400 chunks. `complete` with zero bytes means no data arrived, **not**
+successful communication. Recordings are in memory until replaced or reloaded;
+download before reloading/restarting HA.
+
+First collect an unchanged baseline. For LED panel tests, use the sequences
+below. Note exact action times with UTC offset, LED count and the HA stage;
+the LED panel has no temperature or clock display. Read the actual unit,
+panel, hardware and software/BUS versions from accessible info pages or labels;
+photos/screenshots with serial numbers masked are useful. No powered covers,
+frost/heater changes, resets, ventilation reboot or dump requests are needed.
+**Review privacy before uploading:** see section 4 below.
+
+### Validate all seven LED stages
+
+Use the physical panel only, and only stages appropriate for normal operation.
+Start from stage 1 if appropriate. Start a passive recording, then select stage 2
+at +20 s, stage 3 at +50 s, and return to the original normal stage at +80 s.
+Record every actual button press, LED count and HA reading after it has settled.
+Wait until +125 s and download **before** starting the next recording.
+
+If higher stages are appropriate, make another recording covering 4/5/6/7:
+reach stage 4 at +20 s, 5 at +40 s, 6 at +60 s, 7 at +80 s, and restore the
+original normal stage at +100 s. Record intermediate stages when multiple +/-
+presses are needed. Do not select unusually high stages just for this test.
+If the display is wrong, attach the same raw recording; it contains the bytes
+needed to correct the mapping. Name files `stages-1-3.json` and `stages-4-7.json`.
+
+For each action report: `local time + UTC offset | button/number of presses |
+LED count | HA stage | raw_value | mapping_status`. Also note any automation,
+boost or external input that might override the selection. Do not change
+automations or wiring merely for the recording.
+
+### Passive dumps for the other LED buttons
+
+These are **receive-only captures**, not active register-dump requests. Use
+a separate 120-second recording for each function, download at +125 s, and
+note the original stage, mode LEDs and exact action time. Press the physical
+button at approximately +20 s and observe the HA stage and all LEDs afterwards.
+Restore the original mode during the recording only using its normal, known
+operation; note how and when. If unsure, capture the next normal use instead.
+
+| Button | Meaning in the Novus manual | Useful recording |
+|---|---|---|
+| + / - | Seven selected ventilation stages | Stage tests above |
+| Boost ventilation | Timed stage 7; factory duration 15 minutes | `boost.json`: record activation during normal use and distinguish boost LED from stage LEDs; do not assume manual stage 7 means boost |
+| Supply and extract | Balanced two-fan operation | `balanced.json`, including return from another permitted mode |
+| Extract only | Supply fan disabled | `extract-only.json` **only if this mode is permitted for the installation** |
+| Supply only | Extract fan disabled | `supply-only.json` **only if permitted for the installation** |
+| Filter/reset | Resets the filter runtime counter | `filter-reset.json` **only during an actually due filter service**, never reset solely for diagnosis |
+
+**Fireplace warning:** the manual requires extract-only operation to be disabled
+when operating with a fireplace. Do not unlock it, bypass interlocks, or test
+one-fan modes without knowing that they are permitted. Do not test hidden
+combinations for fireplace configuration, bypass thresholds or imbalance.
+No standby, mains restart, frost/heater changes or active dump is required.
+Boost expiry needs a separate capture around its normal end if investigated;
+the two-minute recording does not cover the factory 15-minute duration.
+The November 26 manual boost and supply/extract captures do not need repeating.
+Please first compare the new mode sensor with the LEDs during normal use.
+Optionally start the passive 120-second capture shortly before boost is due to
+expire naturally, note the LED change time and download after completion. Do
+not alter the duration, reset anything or repeat one-fan tests just for this.
+
 Diagnostics from another compatible ventilation unit or additional equipment
 (for example an EWT/earth heat exchanger damper) can help identify unknown bus
 registers. A report does not mean that the hardware is already supported.
