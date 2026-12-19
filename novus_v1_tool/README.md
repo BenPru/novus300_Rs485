@@ -9,9 +9,10 @@ What is known about the bus is in [docs/novus_panel_settings_reference.md](docs/
 | Path | What |
 |---|---|
 | `novus_bus.py` | bus logic used by the GUI and the keep-alive (framing, parser, recording, replay; until 17.12.2026 `novus_join03.py`), and a CLI: dry runs (passive recording), joining a scan address, accessory ack mode (`--ack-only`, `--poll-reply`), replay of recordings (`--replay`) |
-| `novus_gui.py` | Browser GUI (NiceGUI): live status, fault code, polls per address, the 16 panel records, accessory 07, writing one record |
+| `novus_gui.py` | Browser GUI (NiceGUI): live status, fault code, polls per address, the 16 panel records, one accessory (07 EWT-Klappe, or 06 Heizregister as a test), writing one record |
 | `novus_keepalive.py` | keep-alive for `07`: runs next to the GUI / Home Assistant on its own converter connection and answers `07` only while nobody else does (takes over after 2 missed polls; while active it stays silent on one poll every 5 s to find out whether the real client is back). `--replay` for recordings |
 | `test_keepalive.py` | its tests against a simulated master (`.venv/bin/python -m unittest test_keepalive`) |
+| `test_accessory.py` | tests for the accessory addresses `07` and `06`, with replay of the local recordings |
 | `novus_realcom.py` | REAL_COM decoder (copy of `custom_components/novus300bus/realcom.py`, keep both equal) |
 | `novus_timing.py`, `novus_probe.py`, `novus_realcom_probe.py` | earlier timing, protocol and converter probes |
 | `docs/` | protocol reference and the issue draft |
@@ -53,5 +54,5 @@ Only one keep-alive may run: stop the one on the Mac first.
 - A device the master expects that does not answer stalls the master: fault code in clock byte 0 = 0x5a + address (93 = `03`, 95 = defroster, 96 = Heizregister `06`, 97 = EWT-Klappe `07`), and `04`/`05` are no longer polled.
 - Never answer at `12`–`17` (blocked in the script).
 - At most one extra address per `--send` test. An address that has joined must keep answering until the next mains reset; standby → on does not clear it.
-- Accessory tests at `07`: tick EWT-Klappe only while the tool answers, untick it **before** stopping the tool. Unticking clears a fault at once.
+- Accessory tests at `07` (EWT-Klappe) or `06` (Heizregister): tick it only while the tool answers, untick it **before** stopping the tool and wait until the pages after unticking have ended (about 12 s). Unticking clears a fault at once. The keep-alive does not cover `06`.
 - After every test with sending: mains reset (30 s), then a dry run to check that `04:01`/`05:01` are polled and the fault code is `00`.

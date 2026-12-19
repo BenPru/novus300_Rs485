@@ -89,6 +89,7 @@ import time
 from collections import Counter
 from functools import reduce
 from operator import xor
+from typing import NamedTuple
 
 from novus_realcom import looks_like_realcom
 
@@ -176,6 +177,41 @@ def mode_record_now(mode: int) -> bytes:
 
 
 A0_DEFAULT = bytes.fromhex("02 32 00 dc 00 05") + bytes(10)  # record a0 as seen 16.12.2026, EWT-Klappe ticked
+
+
+A90_DEFAULT = bytes.fromhex("00 00 0a f4 01 32 00 05 00 28") + bytes(6)  # record 90, Heizregister unticked
+
+
+class Accessory(NamedTuple):
+    """An accessory the panel can tick in Setup and this tool can answer for."""
+    name: str
+    record: int  # its config record (panel numbering) = page 00 in its own numbering
+    default: bytes  # that record as seen on the unit
+    off: bytes  # first bytes of the record when unticked
+    tick: str  # menu entry to tick
+
+
+ACCESSORIES = {
+    0x07: Accessory("EWT-Klappe", 0xA0, A0_DEFAULT, b"\x00", "EWT-Klappe"),
+    0x06: Accessory("Heizregister", 0x90, A90_DEFAULT, b"\x00\x00", "Nachheizung: Elektroheizregister"),
+}
+
+
+def own_page(writer: int, record: int) -> int:
+    """Page number of a panel record in the writer's own numbering (07 and 03: + 60, 06: + 70, 02: + 00)."""
+    return (record + {0x02: 0x00, 0x03: 0x60, 0x06: 0x70, 0x07: 0x60}[writer]) & 0xFF
+
+
+def request_flag(writer: int, page: int) -> int:
+    """First byte of a poll reply that asks to write `page` (writer's own numbering)."""
+    return 0x80 | ((page >> 1) & 0x78) | writer
+
+
+def untick_record(addr: int, cur: bytes | None) -> bytes:
+    """The accessory's config record with the tick removed, its other settings kept."""
+    acc = ACCESSORIES[addr]
+    cur = cur if cur and len(cur) == 16 else acc.default
+    return acc.off + cur[len(acc.off):]
 
 
 def ewt_record(cur: bytes | None, ticked: bool) -> bytes:
@@ -448,12 +484,12 @@ class Session:
                     writer = next(iter(self.mine))
                     self.event(f"POWER-ON: running (run 1), setting stage {stage}")
                     if self.byte_writes:  # record 00 byte 9 := stage; the master keeps time and run state
-                        self.request_write(writer, 0x60, 0x01, 0x08, bytes((stage,)), now)
+                        self.request_write(writer, own_page(writer, 0x00), 0x01, 0x08, bytes((stage,)), now)
                     else:
-                        self.request_write(writer, 0x60, 0x01, 0x00, mode_record(bytes(payload), stage), now)
+                        self.request_write(writer, own_page(writer, 0x00), 0x01, 0x00, mode_record(bytes(payload), stage), now)
                         fan = self.tracker.pages.get(0x04, {}).get(0x00)
                         if fan:
-                            self.request_write(writer, 0x80, 0x01, 0x20, mode_fan_record(fan, stage), now, queue=True)
+                            self.request_write(writer, own_page(writer, 0x20), 0x01, 0x20, mode_fan_record(fan, stage), now, queue=True)
                 job = self.unsolicited
                 if job and job["mode"] == "gap":
                     self.unsolicited = None
@@ -566,12 +602,12 @@ class Session:
             busy = self.write_job is not None and self.write_job["state"] in ("pending", "requested")
             # after a silence the first polls to us are the fast power-on scan (03, 06, 07, 12-17,
             # polled even with EWT unticked): ask to write record a0 with EWT ticked in it
-            if self.after_silence and self.power_on_tick and not slow and not busy:
+            if self.after_silence and self.power_on_tick and dest == 0x07 and not slow and not busy:
                 self.power_on_tick = False
                 data = ewt_record(self.tracker.pages.get(0x02, {}).get(0xA0), True)
                 self.event("POWER-ON SCAN: poll to us after a silence, requesting EWT-Klappe tick "
                            "(record a0 byte 1 = 02, up to 3 scan polls)")
-                self.request_write(dest, (0xA0 + 0x60) & 0xFF, 0x01, 0xA0, data, now)
+                self.request_write(dest, own_page(dest, 0xA0), 0x01, 0xA0, data, now)
                 self.write_job.update(tick=True, retries=2)
             job = self.write_job
             if job and job["state"] == "requested" and job.get("retries", 0) > 0 and now - job["t"] < 3000:
@@ -589,9 +625,9 @@ class Session:
                     self.event(f"POWER-ON: first poll after a silence, requesting on (mode 0)"
                                + (f", then stage {stage} after run 1" if self.after_on_stage else ""))
                     if self.byte_writes:  # record 00 byte 9 := 00 (on); time and run byte stay as the master has them
-                        self.request_write(dest, 0x60, 0x01, 0x08, b"\x00", now)
+                        self.request_write(dest, own_page(dest, 0x00), 0x01, 0x08, b"\x00", now)
                     else:
-                        self.request_write(dest, 0x60, 0x01, 0x00, mode_record_now(0), now)
+                        self.request_write(dest, own_page(dest, 0x00), 0x01, 0x00, mode_record_now(0), now)
         if (kind == 0x01 and self.ack_only and self.pages_by[dest] == 0 and not self.resume
                 and self.poll_reply is not None and self.slow_polls >= 3):
             self.resume = True  # the master keeps polling us (start-up wait), not a scan: answer from now on
@@ -614,7 +650,7 @@ class Session:
         job = self.write_job
         if kind == 0x01 and job and job["state"] == "pending":
             payload = self.reply_payload[dest]
-            flag = 0x80 | ((job["req_page"] >> 1) & 0x78) | dest
+            flag = request_flag(dest, job["req_page"])
             reply = build(0x01, 0x02, bytes((flag,)) + payload[1:])
             job.update(state="requested", t=now)
             self.event(f"WRITE: poll {d} -> request {reply.hex(' ')} (page {job['req_page']:02x}), "

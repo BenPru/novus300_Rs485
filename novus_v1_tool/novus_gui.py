@@ -12,16 +12,18 @@ What it does:
   - shows clock, mode/run, fault code, polls per second per address and the 16 panel records,
     collected from every page on the bus (02 and 01 = record numbering, 03/07 page = record + 60,
     06 + 70, 05 + 80, 04 p00-p50 = records 20-70); bytes that changed in the last 30 s are red;
-  - optional accessory at 07 (EWT-Klappe): page acks and poll reply (default 07 01 00), answered
-    only after the master has sent pages to 07 in this session (tick EWT-Klappe in Setup);
-  - one write at a time from 07: request page (07's numbering = record + 60) in the poll reply,
-    on the grant send the 16 bytes to the master 01 as page = record.
+  - optional accessory, one of 07 (EWT-Klappe) or 06 (Heizregister, test): page acks and poll reply
+    (07 01 00 / 06 01 00), answered only after the master has sent pages to it in this session
+    (tick it in Setup) or with Resume;
+  - one write at a time from that address: request page in its own numbering (07 = record + 60,
+    06 = record + 70) in the poll reply, on the grant send the 16 bytes to the master 01 as page = record.
 
 Experiments that failed on the unit (unsolicited data, EWT tick from the power-on scan, the 03
 type test) are hidden; show them with NOVUS_GUI_DEBUG=1 or --debug.
 
 Nothing is sent unless "Send" is switched on. Writes additionally need a confirmation.
-Safety: tick EWT-Klappe only while 07 is answering; untick it BEFORE disconnecting. After a test
+Safety: tick the accessory only while this tool is answering; untick it BEFORE disconnecting. Nothing
+else answers 06 (the keep-alive and Home Assistant only do 07). After a test
 with Send on: mains reset, then a dry check that 04/05 are polled (see novus_bus.py).
 """
 
@@ -45,7 +47,8 @@ def dbg(el):
     return el
 
 
-from novus_bus import MODES, RECORD, Session, build, fault_text, mask_addresses, mode_fan_record, mode_record, out_path
+from novus_bus import (ACCESSORIES, MODES, RECORD, Session, build, fault_text, mask_addresses, mode_fan_record, mode_record,
+                       out_path, own_page, request_flag, untick_record)
 
 # page -> record: record = (page + K[dest]) & 0xff
 RECORD_OFFSET = {0x01: 0x00, 0x02: 0x00, 0x03: 0xA0, 0x07: 0xA0, 0x06: 0x90, 0x05: 0x80, 0x04: 0x20}
@@ -61,7 +64,7 @@ FIELDS = {  # record -> [(first byte, length, name, decoder)], byte 0 = page byt
            (9, 1, "zu", "dec")],
     0x50: [(1, 2, "min supply °C", "t10"), (4, 2, "bypass closed below °C", "t10"), (9, 2, "frost °C", "t10")],
     0x80: [(6, 2, "frost °C", "t10")],
-    0x90: [(1, 1, "Heizregister type", "hex")],
+    0x90: [(1, 1, "Heizregister type (01 electric, 02 water)", "hex"), (2, 1, "flags", "hex")],
     0xA0: [(1, 1, "EWT present", "hex")],
     0xE0: [(3, 1, "device mask", "mask")],
 }
@@ -99,6 +102,7 @@ class Engine:
         self.t0 = time.perf_counter()
         self.rates: dict[str, float] = {}
         self._last_stats: dict[str, int] = {}
+        self.acc_busy = False  # polls or pages to our accessory in the last second
         self.out = ""
 
     def now_ms(self) -> float:
@@ -144,7 +148,7 @@ class Engine:
                         changed[i] = now
             self.records[rec] = dict(data=bytes(data), t=now, src=f"{dest:02x}:p{page:02x}", changed=changed)
 
-    def start(self, host: str, port: int, accessory: bool, poll_reply: bytes | None, out: str,
+    def start(self, host: str, port: int, accessory: int | None, poll_reply: bytes | None, out: str,
               resume: bool = False) -> None:
         self.stop_flag = False
         self.out = out
@@ -155,7 +159,7 @@ class Engine:
     def stop(self) -> None:
         self.stop_flag = True
 
-    def _run(self, host: str, port: int, accessory: bool, poll_reply: bytes | None, out: str) -> None:
+    def _run(self, host: str, port: int, accessory: int | None, poll_reply: bytes | None, out: str) -> None:
         self.t0 = time.perf_counter()
         out = out_path(out)
         try:
@@ -167,14 +171,15 @@ class Engine:
             with socket.create_connection((host, port), timeout=5) as sock, rawlog, pages:
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 sock.settimeout(0.2)
-                addrs = [0x07] if accessory else []
-                self.session = Session(addrs, False, self.event, pages, ack_only=accessory,
+                addrs = [accessory] if accessory else []
+                self._last_stats, self.rates, self.acc_busy = {}, {}, False
+                self.session = Session(addrs, False, self.event, pages, ack_only=bool(accessory),
                                        poll_reply=poll_reply if accessory else None,
-                                       resume=accessory and self.resume)
+                                       resume=bool(accessory) and self.resume)
                 self.session.frame_hook = self.on_frame
                 self.connected = True
-                self.event(f"connected to {host}:{port}, accessory 07: "
-                           f"{'on, reply ' + poll_reply.hex(' ') if accessory and poll_reply else 'off'}"
+                self.event(f"connected to {host}:{port}, accessory "
+                           f"{f'{accessory:02x}, reply ' + poll_reply.hex(' ') if accessory and poll_reply else 'off'}"
                            f"{', RESUME (answering polls at once)' if accessory and self.resume else ''}, "
                            f"logging to {out}.*")
                 last_tick = 0.0
@@ -214,8 +219,15 @@ class Engine:
         for key, v in stats.items():
             if key.endswith(":01"):
                 rates[key[:2]] = v - self._last_stats.get(key, 0)
+        self.acc_busy = any(stats.get(f"{a:02x}:{k}", 0) > self._last_stats.get(f"{a:02x}:{k}", 0)
+                            for a in self.session.addrs for k in ("01", "04"))
         self._last_stats = stats
         self.rates = rates
+
+    @property
+    def accessory(self) -> int | None:
+        """The accessory address of the running (or last) session."""
+        return self.session.addrs[0] if self.session and self.session.addrs else None
 
 
 engine = Engine()
@@ -229,36 +241,46 @@ def main_page() -> None:
     with ui.row().classes("items-end"):
         host = ui.input("Host", value="192.168.178.15").classes("w-40")
         port = ui.number("Port", value=4196, format="%d").classes("w-24")
-        accessory = ui.switch("Accessory 07 (EWT-Klappe)", value=True)
-        reply = ui.input("Poll reply", value="07 01 00").classes("w-28")
-        resume = ui.checkbox("Resume (07 still ticked)", value=engine.session.resume if engine.session else True).tooltip(
-            "After a restart of this tool while EWT-Klappe is ticked: answer polls at once instead of "
-            "waiting for the master's pages. Must be back within ~10 s, else fault 97. Power-on scan polls "
-            "are never answered (no scan join). Applies at once.")
+        accessory = ui.select({0: "off (only listen)", **{a: f"{a:02x} {acc.name}" + (" (test)" if a == 0x06 else "")
+                                                          for a, acc in ACCESSORIES.items()}},
+                              value=(engine.accessory or 0) if engine.connected else 0x07, label="Accessory").classes("w-56")
+        reply = ui.input("Poll reply", value=f"{accessory.value or 0x07:02x} 01 00").classes("w-28")
+        accessory.on_value_change(lambda e: reply.set_value(f"{e.value:02x} 01 00") if e.value else None)
+        resume = ui.checkbox("Resume (still ticked)", value=engine.session.resume if engine.session else True).tooltip(
+            "After a restart of this tool while the accessory is ticked: answer polls at once instead of "
+            "waiting for the master's pages. Must be back within ~10 s, else fault 97 (07) or 96 (06). Power-on "
+            "scan polls are never answered (no scan join). Applies at once.")
         resume.on_value_change(lambda e: setattr(engine.session, "resume", e.value) if engine.session else None)
         out = ui.input("Log name", value="gui_" + time.strftime("%Y%m%d-%H%M%S")).classes("w-56")
         connect_btn = ui.button("Connect")
-        ui.button("Leave bus (untick EWT) ...", on_click=lambda: confirm_leave())
+        ui.button("Leave bus (untick) ...", on_click=lambda: confirm_leave())
         send_sw = ui.switch("Send (really answer on the bus)", value=engine.send)
 
-    def polled_07() -> bool:
-        return engine.connected and (engine.rates.get("07", 0) > 0
+    def acc_text(make) -> ui.label:
+        """A label that follows the selected accessory; make(address, name) gives its text."""
+        return ui.label().bind_text_from(accessory, "value", lambda v: make(f"{v or 0x07:02x}", ACCESSORIES[v or 0x07].name))
+
+    def accessory_active() -> bool:
+        return engine.connected and (engine.acc_busy
                                      or bool(engine.session and engine.session.t03_joined))
 
     def toggle_connect() -> None:
         if engine.connected:
-            if not polled_07():
+            if not accessory_active():
                 engine.stop()
                 return
             with ui.dialog() as dlg, ui.card():
-                ui.label("07 is still being polled" + (" / 03 is registered (03 test)" if engine.session.t03_joined
+                addr = engine.accessory
+                name = ACCESSORIES[addr].name if addr else ""
+                ui.label((f"{addr:02x} ({name}) still gets polls or pages" if addr else "No accessory") + (" / 03 is registered (03 test)" if engine.session.t03_joined
                                                        else "")).classes("font-bold text-red-700")
                 if engine.session.t03_joined:
                     ui.label("03 test: after disconnecting, do a mains reset (30 s off) right away, "
                              "then check that 04/05 are polled again.")
-                ui.label("If the tool stops answering now, the master stalls: fault 97 (EWT-Klappe), "
-                         "04/05 no longer polled. Leave the bus first (or untick EWT-Klappe on the panel) "
-                         "and wait until 07 shows 0 polls/s.")
+                if addr:
+                    ui.label(f"If nothing answers {addr:02x}, the master stalls: fault {90 + addr} ({name}), 04/05 no longer "
+                             f"polled. Leave the bus first (or untick {name} on the panel) and wait until {addr:02x} "
+                             "gets no more polls and pages (the pages after unticking take about 12 s).")
                 with ui.row():
                     ui.button("Leave bus first ...", on_click=lambda: (dlg.close(), confirm_leave()))
                     ui.button("Disconnect anyway", on_click=lambda: (dlg.close(), engine.stop())).props("color=red")
@@ -268,12 +290,12 @@ def main_page() -> None:
         try:
             pr = bytes.fromhex(reply.value) if accessory.value else None
         except ValueError:
-            ui.notify("Poll reply: hex bytes, e.g. 07 01 00", type="negative")
+            ui.notify("Poll reply: hex bytes, e.g. 07 01 00 or 06 01 00", type="negative")
             return
-        if pr is not None and (len(pr) not in (2, 3) or pr[0] != 0x07):
-            ui.notify("Poll reply: 2 or 3 bytes, first byte 07", type="negative")
+        if pr is not None and (len(pr) not in (2, 3) or pr[0] != accessory.value):
+            ui.notify(f"Poll reply: 2 or 3 bytes, first byte {accessory.value:02x}", type="negative")
             return
-        engine.start(host.value, int(port.value), accessory.value, pr, out.value, resume.value)
+        engine.start(host.value, int(port.value), accessory.value or None, pr, out.value, resume.value)
 
     def set_send(e) -> None:
         engine.send = e.value
@@ -291,11 +313,12 @@ def main_page() -> None:
         with ui.row().classes("items-end"):
             pause_s = ui.number("Seconds", value=3, min=0.5, max=30, step=0.5).classes("w-24")
             ui.button("Pause answering ...", on_click=lambda: confirm_pause()).props("color=red")
-        ui.label("ack07: 11 unanswered polls (~10 s at 1/s) gave fault 97, and the master then stopped polling 07. "
-                 "If a fault appears: untick EWT-Klappe on the panel.").classes("text-xs")
+        acc_text(lambda a, name: "11 unanswered polls (~10 s at 1/s) gave fault 97 as 07, and the master then stopped polling 07. "
+                 + ("Not tested as 06 (expect fault 96; nothing else answers 06). " if a == "06" else "")
+                 + f"If a fault appears: untick {name} on the panel.").classes("text-xs")
 
     with ui.card().classes("w-full"):
-        ui.label("Mode (as 07, to the master 01)").classes("font-bold")
+        acc_text(lambda a, _: f"Mode (as {a}, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             mode_sel = ui.select({k: f"{k} {v}" for k, v in MODES.items()}, value=1, label="Mode").classes("w-64")
             one_byte = dbg(ui.checkbox("one-byte write: record 00 byte 9 := mode (modes 1-6 and 8)", value=True))
@@ -320,7 +343,7 @@ def main_page() -> None:
                 s.byte_writes = one_byte.value
                 engine.event(f"power-on mode request {'ARMED: mode ' + str(arm_mode.value) if e.value else 'disarmed'}")
             arm_sw.on_value_change(set_arm)
-        ui.label("Armed: the first poll to 07 after a bus silence (mains off/on) writes 'on' as one byte "
+        acc_text(lambda a, _: f"Armed: the first poll to {a} after a bus silence (mains off/on) writes 'on' as one byte "
                  "(01 02 04 08 00, record 00 byte 9 := 00); once the clock shows run 1, the stage the same way "
                  "(otherwise the panel shows off). Needs Send on.").classes("text-xs")
         with dbg(ui.row().classes("items-end")):
@@ -330,6 +353,10 @@ def main_page() -> None:
                 s = engine.session
                 if not s:
                     ui.notify("Connect first", type="negative")
+                    tick_sw.value = False
+                    return
+                if e.value and engine.accessory != 0x07:
+                    ui.notify("Only as 07 (EWT-Klappe)", type="negative")
                     tick_sw.value = False
                     return
                 if s.power_on_tick == bool(e.value):
@@ -342,7 +369,7 @@ def main_page() -> None:
                  "scan polls. On grant 07 02 03 00 10: record a0 byte 1 = 02, then 07 answers its polls. "
                  "Answering the scan joins 07 even without a grant: keep the tool running (it acks 07's pages) "
                  "until the next mains reset. Needs Send on; can be combined with the power-on mode.").classes("text-xs"))
-        ui.label("Written from 07 and confirmed: 1-6 and 8; 0 = on (only from standby/off). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
+        acc_text(lambda a, _: ("Written from 06 so far: 2 (19.12.2026). " if a == "06" else "") + "Written from 07 and confirmed: 1-6 and 8; 0 = on (only from standby/off). Record 00 alone: display at once, fans after the panel re-writes it (~100 s).").classes("text-xs")
 
     with dbg(ui.card().classes("w-full")):
         ui.label("03 type test: does another type byte give 03 a regular poll slot?").classes("font-bold")
@@ -374,7 +401,7 @@ def main_page() -> None:
                  "(mains off), so the next scan is not answered. Needs Send on.").classes("text-xs")
 
     with ui.card().classes("w-full"):
-        ui.label("Write one record (as 07, to the master 01)").classes("font-bold")
+        acc_text(lambda a, _: f"Write one record (as {a}, to the master 01)").classes("font-bold")
         with ui.row().classes("items-end"):
             rec_sel = ui.select({r: f"{r:02x} {NAMES[r]}" for r in range(0, 0x100, 0x10)}, value=0x40,
                                 label="Record").classes("w-56")
@@ -387,7 +414,7 @@ def main_page() -> None:
             byte_val = ui.input("New value (hex)", value="").classes("w-32 font-mono")
             ui.button("Write one byte ...", on_click=lambda: confirm_byte()).props("color=red")
         ui.label("Short write like the fan slave's (01 02 04 28 05 = record 20 byte 9 := 05): only this byte "
-                 "changes, no copy of the record needed. Untested from 07.").classes("text-xs")
+                 "changes, no copy of the record needed.").classes("text-xs")
         write_state = ui.label().classes("font-mono")
 
     def load_current() -> None:
@@ -400,19 +427,27 @@ def main_page() -> None:
 
     def write_checks():
         s = engine.session
-        if not (engine.connected and s and 0x07 in s.mine):
-            ui.notify("Connect with accessory 07 first", type="negative")
+        if not (engine.connected and s and s.addrs):
+            ui.notify("Connect with an accessory first", type="negative")
             return None
         if not engine.send:
             ui.notify("Send is off", type="negative")
             return None
-        if s.pages_by[0x07] == 0 and not s.resume:
-            ui.notify("07 has no poll slot yet (tick EWT-Klappe first)", type="negative")
+        a = s.addrs[0]
+        if s.pages_by[a] == 0 and not s.resume:
+            ui.notify(f"{a:02x} has no poll slot yet (tick {ACCESSORIES[a].name} first)", type="negative")
             return None
         if s.write_job and s.write_job["state"] in ("pending", "requested"):
             ui.notify("A write is still in progress", type="warning")
             return None
         return s
+
+    def handshake(s, page: int) -> None:
+        """Show the write request and the grant it should get, for the session's accessory address."""
+        a = s.addrs[0]
+        ui.label(f"poll reply with request: {request_flag(a, page):02x} {s.reply_payload[a][1:].hex(' ')} "
+                 f"(page {page:02x} in {a:02x}'s numbering)").classes("font-mono")
+        ui.label(f"expected grant: {a:02x} 02 03 {page:02x} 10").classes("font-mono")
 
     def confirm_pause() -> None:
         s = write_checks()
@@ -424,8 +459,9 @@ def main_page() -> None:
             return
         with dialogs, ui.dialog() as dlg, ui.card():
             ui.label(f"Stop answering for {sec:g} s").classes("font-bold")
-            ui.label("No poll replies and no page acks from 07 during the pause. Watch the fault code and "
-                     "whether 07 is still polled afterwards. If fault 97 appears: untick EWT-Klappe on the panel "
+            ui.label(f"No poll replies and no page acks from {s.addrs[0]:02x} during the pause. Watch the fault code and "
+                     f"whether it is still polled afterwards. If fault {90 + s.addrs[0]} appears: untick "
+                     f"{ACCESSORIES[s.addrs[0]].name} on the panel "
                      "(clears it at once).")
             with ui.row():
                 ui.button("Pause", on_click=lambda: (s.pause(sec, engine.now_ms()), dlg.close())).props("color=red")
@@ -459,8 +495,8 @@ def main_page() -> None:
 
     def confirm_unsolicited() -> None:
         s = engine.session
-        if not (engine.connected and s and 0x07 in s.mine):
-            ui.notify("Connect with accessory 07 first", type="negative")
+        if not (engine.connected and s and s.addrs):
+            ui.notify("Connect with an accessory first", type="negative")
             return
         if not engine.send:
             ui.notify("Send is off", type="negative")
@@ -476,14 +512,14 @@ def main_page() -> None:
         rec = rec_sel.value
         frame = f"01 11 04 {rec:02x} {data.hex(' ')}"
         standby = s.clock_payload is not None and s.clock_payload[8] == 8
-        polled = s.pages_by[0x07] > 0 or s.resume
+        polled = s.pages_by[s.addrs[0]] > 0 or s.resume
         with dialogs, ui.dialog() as dlg, ui.card():
             ui.label(f"Unsolicited record {rec:02x} to the master (no request, no grant)").classes("font-bold")
             ui.label(f"frame: {frame} ..").classes("font-mono")
             ui.label("Success = the master forwards the record to the panel (02:04 page "
                      f"{rec:02x}) or acts on it. Otherwise it is ignored.").classes("text-xs")
             with ui.row():
-                b1 = ui.button("Instead of next poll reply (07 ticked)", on_click=lambda: (
+                b1 = ui.button("Instead of next poll reply (accessory ticked)", on_click=lambda: (
                     s.send_unsolicited("poll", 0x01, rec, data), dlg.close()))
                 b2 = ui.button("After next clock frame (standby only)", on_click=lambda: (
                     s.send_unsolicited("gap", 0x01, rec, data), dlg.close())).props("color=orange")
@@ -499,21 +535,24 @@ def main_page() -> None:
         s = write_checks()
         if not s:
             return
+        addr = s.addrs[0]
+        acc = ACCESSORIES[addr]
         with engine.lock:
-            r = engine.records.get(0xA0)
-        cur = r["data"] if r else bytes.fromhex("02 32 00 dc 00 05") + bytes(10)
-        data = bytes((0x00,)) + cur[1:]
+            r = engine.records.get(acc.record)
+        data = untick_record(addr, r["data"] if r else None)
+        page = own_page(addr, acc.record)
         with dialogs, ui.dialog() as dlg, ui.card():
-            ui.label("Leave the bus: untick EWT-Klappe (record a0 byte 1 = 00)").classes("font-bold")
+            ui.label(f"Leave the bus: untick {acc.name} (record {acc.record:02x} byte "
+                     f"{'1' if len(acc.off) == 1 else '1-2'} = {acc.off.hex(' ')})").classes("font-bold")
             if not r:
-                ui.label("record a0 not seen in this session, using the known default").classes("text-xs")
-            ui.label("poll reply with request: 87 .. (page 00), expected grant: 07 02 03 00 10").classes("font-mono")
-            ui.label(f"data frame: 01 11 04 a0 {data.hex(' ')}").classes("font-mono")
-            ui.label("Seen 16.12.2026: the master drops 07 at once (last poll ~0.2 s later), no dump, "
-                     "panel menu unticked. Disconnect when 07 shows 0 polls/s.").classes("text-xs")
+                ui.label(f"record {acc.record:02x} not seen in this session, using the known default").classes("text-xs")
+            handshake(s, page)
+            ui.label(f"data frame: {build(0x01, 0x04, bytes((acc.record,)) + data).hex(' ')}").classes("font-mono")
+            ui.label(f"Seen with 07 (16.12.) and 06 (19.12.2026): the master drops the address at once (last poll ~0.2 s "
+                     f"later), no dump. Disconnect when {addr:02x} shows 0 polls/s. If it does not work: untick at the panel.").classes("text-xs")
             with ui.row():
                 ui.button("Leave bus", on_click=lambda: (
-                    s.request_write(0x07, 0x00, 0x01, 0xA0, data, engine.now_ms()), dlg.close())).props("color=red")
+                    s.request_write(addr, page, 0x01, acc.record, data, engine.now_ms()), dlg.close())).props("color=red")
                 ui.button("Cancel", on_click=dlg.close)
         dlg.open()
 
@@ -525,7 +564,7 @@ def main_page() -> None:
             ui.notify("No clock broadcast seen yet", type="negative")
             return
         mode = mode_sel.value
-        if one_byte.value and mode != 0:  # 0 (on): only at power-on, 07 is not polled in standby
+        if one_byte.value and mode != 0:  # 0 (on): only at power-on, accessories are not polled in standby
             confirm_mode_byte(s, mode)
             return
         data = mode_record(s.clock_payload, mode)
@@ -533,27 +572,25 @@ def main_page() -> None:
         # Standby (8) and on (0) start/stop sequences run in the master (on: scan, dumps, fans ~7 s later),
         # so record 00 only; record 20 would set the fan slave directly and might skip them.
         fan = mode_fan_record(rec20["data"], mode) if (rec20 and also_fan.value and 1 <= mode <= 6) else None
-        req_page = 0x60  # record 00 in 07's numbering
-        flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+        a = s.addrs[0]
         with ui.dialog() as dlg, ui.card():
             ui.label(f"Set mode {mode} = {MODES[mode]}").classes("font-bold")
             ui.label(f"current: {s.last_clock}, fault {fault_text(getattr(s, 'fault', 0))}").classes("font-mono")
-            ui.label(f"poll reply with request: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} (page 60)").classes("font-mono")
-            ui.label("expected grant: 07 02 03 60 10").classes("font-mono")
+            handshake(s, own_page(a, 0x00))
             ui.label(f"data frame: 01 11 04 00 {data.hex(' ')}").classes("font-mono")
             ui.label("time bytes = bus clock now (binary), so the unit's clock is not changed").classes("text-xs")
             if fan:
                 ui.label("then record 20 (fan slave switches at once):").classes("font-bold")
-                ui.label("poll reply: c7 .. (page 80), expected grant: 07 02 03 80 10").classes("font-mono")
+                handshake(s, own_page(a, 0x20))
                 ui.label(f"data frame: 01 11 04 20 {fan.hex(' ')}").classes("font-mono")
                 ui.label("changed: " + (", ".join(f"byte {i + 1}: {a:02x}->{b:02x}" for i, (a, b)
                          in enumerate(zip(rec20["data"], fan)) if a != b) or "none")).classes("font-mono")
 
             def go() -> None:
                 now = engine.now_ms()
-                s.request_write(0x07, req_page, 0x01, 0x00, mode_record(s.clock_payload, mode), now)
+                s.request_write(a, own_page(a, 0x00), 0x01, 0x00, mode_record(s.clock_payload, mode), now)
                 if fan:
-                    s.request_write(0x07, 0x80, 0x01, 0x20, fan, now, queue=True)
+                    s.request_write(a, own_page(a, 0x20), 0x01, 0x20, fan, now, queue=True)
                 dlg.close()
 
             with ui.row():
@@ -566,26 +603,24 @@ def main_page() -> None:
         (the master's mode; time and run state bytes untouched), then record 20 byte 1 := mode (fan slave
         switches at once). 17.12.2026: record 20 byte 1 alone switched the fans but not the master/panel."""
         val = bytes((mode,))
-        steps = [(0x60, 0x08, "record 00 byte 9 (mode)"), (0x80, 0x20, "record 20 byte 1 (fan slave mode)")]
+        a = s.addrs[0]
+        steps = [(own_page(a, 0x00), 0x08, "record 00 byte 9 (mode)"), (own_page(a, 0x20), 0x20, "record 20 byte 1 (fan slave mode)")]
         if only00.value or mode == 8:  # standby: the master runs the stop itself, never record 20
             steps = steps[:1]
         with ui.dialog() as dlg, ui.card():
             ui.label(f"Set mode {mode} = {MODES[mode]} ({'record 00 byte only' if len(steps) == 1 else 'two one-byte writes'})").classes("font-bold")
             ui.label(f"current: {s.last_clock}, fault {fault_text(getattr(s, 'fault', 0))}").classes("font-mono")
             for i, (req_page, addr, what) in enumerate(steps, 1):
-                flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
                 ui.label(f"{i}. {what}").classes("font-bold")
-                ui.label(f"poll reply: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} (page {req_page:02x}), "
-                         f"expected grant: 07 02 03 {req_page:02x} 10").classes("font-mono")
+                handshake(s, req_page)
                 ui.label(f"data frame: {build(0x01, 0x04, bytes((addr,)) + val).hex(' ')}").classes("font-mono")
             ui.label("Expected: clock shows the new mode, panel shows it, fans switch. Only from a running unit "
                      "(run 1); byte 10 of record 00 (run state) is not written.").classes("text-xs")
 
             def go() -> None:
                 now = engine.now_ms()
-                s.request_write(0x07, 0x60, 0x01, 0x08, val, now)
-                if len(steps) == 2:
-                    s.request_write(0x07, 0x80, 0x01, 0x20, val, now, queue=True)
+                for i, (req_page, addr, _) in enumerate(steps):
+                    s.request_write(a, req_page, 0x01, addr, val, now, queue=i > 0)
                 dlg.close()
 
             with ui.row():
@@ -606,8 +641,8 @@ def main_page() -> None:
             ui.notify(f"Data: 16 bytes needed, got {len(data)}", type="negative")
             return
         rec = rec_sel.value
-        req_page = (rec + 0x60) & 0xFF  # 07's own numbering
-        flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+        a = s.addrs[0]
+        req_page = own_page(a, rec)
         with engine.lock:
             cur = engine.records.get(rec)
         diff = "unknown (record not seen)" if not cur else (
@@ -615,14 +650,12 @@ def main_page() -> None:
             or "none (unchanged rewrite)")
         with ui.dialog() as dlg, ui.card():
             ui.label(f"Write record {rec:02x} ({NAMES[rec]})").classes("font-bold")
-            ui.label(f"poll reply with request: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} "
-                     f"(page {req_page:02x} in 07's numbering)").classes("font-mono")
-            ui.label(f"expected grant: 07 02 03 {req_page:02x} 10").classes("font-mono")
+            handshake(s, req_page)
             ui.label(f"data frame: 01 11 04 {rec:02x} {data.hex(' ')}").classes("font-mono")
             ui.label(f"changes: {diff}").classes("font-mono")
             ui.label(decode(rec, data)).classes("font-mono")
             with ui.row():
-                ui.button("Write", on_click=lambda: (s.request_write(0x07, req_page, 0x01, rec, data, engine.now_ms()),
+                ui.button("Write", on_click=lambda: (s.request_write(a, req_page, 0x01, rec, data, engine.now_ms()),
                                                      dlg.close())).props("color=red")
                 ui.button("Cancel", on_click=dlg.close)
         dlg.open()
@@ -640,25 +673,21 @@ def main_page() -> None:
             return
         rec, n = rec_sel.value, byte_sel.value
         addr = rec + n - 1
-        req_page = (rec + 0x60) & 0xFF  # 07's own numbering of the record
-        flag = 0x80 | ((req_page >> 1) & 0x78) | 0x07
+        a = s.addrs[0]
+        req_page = own_page(a, rec)
         frame = build(0x01, 0x04, bytes((addr,)) + val)
         with engine.lock:
             cur = engine.records.get(rec)
         old = f"{cur['data'][n - 1]:02x}" if cur else "unknown (record not seen)"
         with dialogs, ui.dialog() as dlg, ui.card():
             ui.label(f"Write one byte: record {rec:02x} ({NAMES[rec]}) byte {n}: {old} -> {val.hex()}").classes("font-bold")
-            ui.label(f"poll reply with request: {flag:02x} {s.reply_payload[0x07][1:].hex(' ')} "
-                     f"(page {req_page:02x} in 07's numbering)").classes("font-mono")
-            ui.label(f"expected grant: 07 02 03 {req_page:02x} 10").classes("font-mono")
+            handshake(s, req_page)
             ui.label(f"data frame: {frame.hex(' ')}  (address {addr:02x})").classes("font-mono")
             if cur:
                 new = cur["data"][:n - 1] + val + cur["data"][n:]
                 ui.label(decode(rec, new)).classes("font-mono")
-            ui.label("First short write from 07: watch whether the master takes it (record update to the panel, "
-                     "or no effect).").classes("text-xs")
             with ui.row():
-                ui.button("Write byte", on_click=lambda: (s.request_write(0x07, req_page, 0x01, addr, val, engine.now_ms()),
+                ui.button("Write byte", on_click=lambda: (s.request_write(a, req_page, 0x01, addr, val, engine.now_ms()),
                                                           dlg.close())).props("color=red")
                 ui.button("Cancel", on_click=dlg.close)
         dlg.open()
@@ -669,6 +698,8 @@ def main_page() -> None:
 
     def refresh() -> None:
         connect_btn.text = "Disconnect" if engine.connected else "Connect"
+        accessory.set_enabled(not engine.connected)  # address and reply are fixed for the session
+        reply.set_enabled(not engine.connected)
         s = engine.session
         if s:
             fault = getattr(s, "fault", 0)

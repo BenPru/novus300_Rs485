@@ -16,7 +16,7 @@ The first byte of a frame is the **destination**. The join tests (`novus_bus.py`
 | `04` | **Lüfter-Slave** | Polled every cycle. Gets pages 00–50. |
 | `05` | **Defroster** | Polled every cycle. Gets page 00 (`02 06 … ec ff … dc 00 c8 0a`). |
 | `03` | free panel slot (scan) | Joins via the scan, gets the 16-page dump once, no regular polls. A stale registration gives fault 93 ("Fehler 093"). |
-| `06` | **Heizregister** (when ticked in Setup) | Ticking it makes the master send record 90 as page 00 to `06` (16.12.2026). Fault 96 if nobody acks. Also answered the scan in the 06+07 test. |
+| `06` | **Heizregister** (when ticked in Setup) | Ticking it makes the master send record 90 as page 00 to `06` (16.12.2026). With page acks and the poll reply `06 01 00`, `06` gets a **regular poll slot** (18.12.2026, see "Heizregister at 06"). Fault 96 if nobody acks. Also answered the scan in the 06+07 test. |
 | `07` | **EWT-Klappe** (when ticked in Setup) | Ticking it makes the master send its 16-page dump to `07` (page 00 = record a0). With page acks and the poll reply `07 01 00`, `07` gets a **regular poll slot** (16.12.2026, see "EWT-Klappe at 07: regular poll slot"). Fault 97 if nobody answers. |
 | `12`–`17` | probably `02`–`07` with bit 0x10 set: a second address group, not accessory slots (see "Address bit 0x10" below) | Answering at 12/13 made the master send fan-slave/defroster pages to `14`/`15` as well (no ack, 11 retries each). The master then stalled: only clock + `02` polls, "Kommunikationsfehler Defroster". |
 
@@ -342,6 +342,29 @@ Two `--send` tests with `novus_bus.py --ack-only` (only page acks, and in the se
 - Ticking and unticking both start the 16 × 16-page dump to `07` (about 11 s without any other polls). After unticking, the polls to `07` stop by themselves.
 - The device mask (record e0) stays `36`: the accessory is not in the scan mask.
 - So the poll reply's byte 2 = `01` is accepted for an accessory (`07 10`, panel style, was not tried). Byte 3 (`00`) is presumably the status, as with the defroster.
+
+### Heizregister at `06`: the same poll slot (`ack06.log`, 18.12.2026)
+
+`novus_bus.py --send --addr 06 --ack-only --poll-reply '06 01 00'`. EWT-Klappe was still ticked and `07` was answered by another client during the whole run.
+
+| Time | Event |
+|---|---|
+| 140.0 s | Tick Elektroheizregister: the panel writes record 90 (`01 06 0a f4 01 32 00 05 00 28 …`) |
+| 140.4–151.6 s | dump to `06`: 16 × 16 pages, all acked; no polls to anyone |
+| 151.6–208.6 s | `02`, `04`, `05`, `06` and `07` each polled about 6/s, fault `00` |
+| 208.6 s | the panel writes the same record again: second dump |
+| 224.6 s | Untick (record 90 bytes 1–2 = `00 00`): third dump |
+| 236.2 s | last poll to `06`; `04`/`05`/`07` go on, fault `00` |
+
+- All 351 polls answered with `06 01 00` (type byte `01`, as `05` and `07`). `06` and `07` can be served at the same time.
+- `06` numbering confirmed: page = record + 70 (page 00 = record 90, record 00 = page 70).
+- After each dump the fan slave reported `04 06 19` for about 3 s, then `1d` again. The same happened in `ack07_0100`.
+- **Writes from `06` work** (GUI, `gui_20261219-153706`, 19.12.2026; `06` ticked for 166 s, 900 polls answered, fault `00` throughout):
+  - Mode 1 → 2: request `01 03 02 be 01 00 41` at 90.44 s → grant `06 02 03 70 10` → `01 02 04 08 02 f3`; clock mode 2 at 90.68 s, fan slave p00 byte 8 := `02` at 91.0 s. Byte 1 followed only at 226.9 s, after the panel had written record 00.
+  - Untick ("Leave bus"): request `01 03 02 86 01 00 79` at 211.57 s → grant `06 02 03 00 10` → record 90 with bytes 1–2 = `00 00`; last poll to `06` at 211.76 s, no dump. `04`/`05`/`07` went on, fault `00`.
+- In the same recording `07` (another client) missed 6 single polls, one of them before `06` was ticked and two after it had left (4 in `ack06`); each cost a 1.03 s pause. `06` missed none.
+- Not tested: a pause, a power-on with `06` ticked, a long run, the effect on heating/frost control, Warmwasser-Heizregister.
+- The GUI has `06` as a selectable accessory (test). The keep-alive and Home Assistant only answer `07`.
 
 **Consequences: `07` can request writes**
 
